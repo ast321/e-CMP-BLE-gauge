@@ -23,7 +23,7 @@ bool bleReady = false;
 bool simulated = false;
 bool paused = false;
 bool dirty = true;
-constexpr int minBrightness = 32;
+constexpr int minBrightness = 8;
 constexpr int maxBrightness = 255;
 constexpr uint8_t defaultBrightness = 160;
 uint8_t brightness = defaultBrightness;
@@ -398,19 +398,39 @@ void drawGaugeFace() {
     }
 }
 
-void drawGaugeDots(unsigned selected) {
+void drawGaugeDots(unsigned selected, bool newFace = false) {
+    static unsigned drawnPage = pageCount;
+    static uint8_t drawnVisibility = 0;
+    if (!newFace && drawnPage == selected && drawnVisibility == visibleGauges) return;
+
     constexpr int y = 226;
+    constexpr int spacing = 11;
+    constexpr int maxRadius = 3;
+    constexpr int width = int(pageCount - 1) * spacing + 2 * maxRadius + 3;
+    constexpr int height = 2 * maxRadius + 1;
+    lgfx::rgb565_t pixels[width * height];
+    std::fill_n(pixels, width * height, lgfx::rgb565_t(background));
+
     unsigned visibleCount = 0;
     for (unsigned i = 0; i < pageCount; ++i) visibleCount += gaugeVisible(i);
     unsigned position = 0;
     for (unsigned i = 0; i < pageCount; ++i) {
         if (!gaugeVisible(i)) continue;
         const bool active = i == selected;
-        const int x = cx + int(position++) * 11 - int(visibleCount - 1) * 11 / 2;
-        // Clear the wider dot when it loses selection.
-        drawDisc(x, y, 4, background, background);
-        drawDisc(x, y, active ? 3 : 2, background, active ? gauges[i].accent : muted);
+        const int x = width / 2 + int(position++) * spacing - int(visibleCount - 1) * spacing / 2;
+        const int radius = active ? maxRadius : 2;
+        const uint16_t color = active ? gauges[i].accent : muted;
+        for (int dy = -radius; dy <= radius; ++dy) {
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const float coverage = std::clamp(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0.0f, 1.0f);
+                pixels[(dy + maxRadius) * width + x + dx] = blend565(background, color, coverage);
+            }
+        }
     }
+    // Send the completed strip together so a dot is never cleared in a separate write.
+    display.pushImage(cx - width / 2, y - maxRadius, width, height, pixels);
+    drawnPage = selected;
+    drawnVisibility = visibleGauges;
 }
 
 GaugeFrame gaugeFrame(unsigned index) {
@@ -535,7 +555,7 @@ void drawGauge(bool newFace) {
     if (newFace) drawGaugeFace();
     drawGaugeArc(frame.fill, gauges[page].accent);
     for (const auto& band : gaugeBands) drawGaugeBand(band, frame, nullptr, 0, 0);
-    drawGaugeDots(page);
+    drawGaugeDots(page, newFace);
 }
 
 void beginSlide(int direction) {
@@ -730,9 +750,9 @@ void drawMenu() {
         }
         case Screen::Passkey: {
             small("BLE PASSCODE", cx, 23, teal);
-            char masked[12]{};
-            for (unsigned i = 0; i < 6; ++i) masked[i] = i < digitCount ? '*' : '_';
-            small(masked, cx, 43, white);
+            char entry[] = "______";
+            memcpy(entry, digits, digitCount);
+            small(entry, cx, 43, white);
             const char* keys[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "Del", "0", "OK"};
             for (int i = 0; i < 12; ++i) {
                 button(keys[i], 70 + 50 * (i % 3), 69 + 36 * (i / 3), 43, 30);
