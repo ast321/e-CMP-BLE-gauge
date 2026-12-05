@@ -1,0 +1,119 @@
+{
+  "groups": [
+    { "name": "default", "enabled_default": true, "period_ms": 5000 },
+    { "name": "drive", "enabled_default": true, "period_ms": 1000 }
+  ],
+  "pids": [
+    {
+      "name": "SOC",
+      "cmd": "22D4101",
+      "init": "ATSH6B4;ATFCSH6B4;ATCRA694;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "specific",
+      "parameters": [
+        { "name": "SOC", "expression": "[B4:B5]/512", "unit": "%", "class": "battery", "min": "0", "max": "100" }
+      ]
+    },
+    {
+      "name": "SOH",
+      "cmd": "22D8601",
+      "init": "ATSH6B4;ATFCSH6B4;ATCRA694;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "specific",
+      "parameters": [
+        { "name": "SOH", "expression": "[B5:B6]/16", "unit": "%", "class": "none", "min": "0", "max": "105" }
+      ]
+    },
+    {
+      "name": "HV_V",
+      "cmd": "22D8151",
+      "init": "ATSH6B4;ATFCSH6B4;ATCRA694;",
+      "group": "drive",
+      "period_ms": 0,
+      "type": "specific",
+      "parameters": [
+        { "name": "HV_V", "expression": "[B4:B5]/16", "unit": "V", "class": "voltage", "min": "200", "max": "480" }
+      ]
+    },
+    {
+      "name": "ODOMETER",
+      "cmd": "22D49C1",
+      "init": "ATSH6A6;ATFCSH6A6;ATCRA686;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "specific",
+      "parameters": [
+        { "name": "ODOMETER", "expression": "[B6:B7]", "class": "distance", "unit": "km", "min": "0" }
+      ]
+    },
+    {
+      "name": "BATT_TEMP",
+      "cmd": "22D8EF1",
+      "init": "ATSH6A2;ATFCSH6A2;ATCRA682;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "specific",
+      "parameters": [
+        { "name": "BATT_TEMP", "expression": "B4", "unit": "°C", "class": "temperature", "min": "-40", "max": "80" }
+      ]
+    },
+    {
+      "name": "TMP_A",
+      "cmd": "22D4341",
+      "init": "ATSH6A2;ATFCSH6A2;ATCRA682;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "specific",
+      "parameters": [
+        { "name": "TMP_A", "expression": "B4", "unit": "°C", "class": "none" }
+      ]
+    },
+    {
+      "name": "PACK_CURRENT_A",
+      "cmd": "22D8161",
+      "init": "ATSH6B4;ATFCSH6B4;ATFCSD300000;ATFCSM1;ATCRA694;",
+      "group": "drive",
+      "period_ms": 0,
+      "type": "custom",
+      "parameters": [
+        { "name": "PACK_CURRENT_A", "expression": "[B4:B7]/64-1200", "unit": "A", "class": "current", "min": "-550", "max": "550" }
+      ]
+    },
+    {
+      "name": "REMAINING_KWH",
+      "cmd": "22D8651",
+      "init": "ATSH6B4;ATFCSH6B4;ATFCSD300000;ATFCSM1;ATCRA694;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "custom",
+      "parameters": [
+        { "name": "REMAINING_KWH", "expression": "[B4:B5]/64", "unit": "kWh", "class": "energy", "min": "0", "max": "60" }
+      ]
+    },
+    {
+      "name": "PACK_TEMP_C",
+      "cmd": "22D8771",
+      "init": "ATSH6B4;ATFCSH6B4;ATFCSD300000;ATFCSM1;ATCRA694;",
+      "group": "default",
+      "period_ms": 0,
+      "type": "custom",
+      "parameters": [
+        { "name": "PACK_TEMP_C", "expression": "B4-40", "unit": "°C", "class": "temperature", "min": "-45", "max": "90" }
+      ]
+    },
+    {
+      "name": "SPEED_KMH",
+      "cmd": "22D4021",
+      "init": "ATSH6A2;ATFCSH6A2;ATFCSD300000;ATFCSM1;ATCRA682;",
+      "group": "drive",
+      "period_ms": 0,
+      "type": "custom",
+      "parameters": [
+        { "name": "SPEED_KMH", "expression": "[B4:B5]/128", "unit": "km/h", "class": "speed", "min": "0", "max": "230" }
+      ]
+    }
+  ],
+  "filters": []
+}

@@ -1,0 +1,771 @@
+#include "Board.h"
+#include "DriveHistory.h"
+#include "GaugeFontData.h"
+#include "Wican.h"
+
+#include <Preferences.h>
+#include <cstring>
+
+namespace {
+RoundDisplay display;
+RoundTouch touch;
+lgfx::LGFX_Sprite sprite(&display);
+lgfx::LGFXBase* canvas = &display;
+Preferences store;
+Wican wican;
+DriveHistory history;
+MotionSample previousMotion;
+LinkView linkView;
+char adapter[24]{};
+bool hasStore = false;
+bool bleReady = false;
+bool simulated = false;
+bool paused = false;
+bool dirty = true;
+unsigned windowKm = 50;
+unsigned page = 0;
+unsigned listStart = 0;
+uint32_t demoStart = 0;
+uint32_t lastDraw = 0;
+uint32_t lastTelemetry = 0;
+uint32_t lastSave = 0;
+float unsavedKm = 0;
+enum class Screen { Gauge, Setup, Bluetooth, Adapters, Window, Passkey, Forget };
+Screen screen = Screen::Gauge;
+char digits[7]{};
+unsigned digitCount = 0;
+
+constexpr uint16_t background = 0x0842;
+constexpr uint16_t face = 0x10A4;
+constexpr uint16_t card = 0x1927;
+constexpr uint16_t white = 0xF79F;
+constexpr uint16_t muted = 0x9D36;
+constexpr uint16_t teal = 0x3F98;
+constexpr uint16_t blue = 0x6E7F;
+constexpr uint16_t amber = 0xFDCB;
+constexpr int cx = 120;
+constexpr int cy = 120;
+constexpr int valueWidth = 164;
+constexpr int valueHeight = 62;
+
+lgfx::PointerWrapper labelData(GaugeFontData::labelVlw, sizeof(GaugeFontData::labelVlw));
+lgfx::PointerWrapper valueData(GaugeFontData::valueVlw, sizeof(GaugeFontData::valueVlw));
+lgfx::PointerWrapper textData(GaugeFontData::textVlw, sizeof(GaugeFontData::textVlw));
+lgfx::VLWfont smoothLabel;
+lgfx::VLWfont smoothValue;
+lgfx::VLWfont smoothText;
+const lgfx::IFont* labelFont = &lgfx::fonts::FreeSansBold12pt7b;
+const lgfx::IFont* valueFont = &lgfx::fonts::FreeSansBold24pt7b;
+const lgfx::IFont* textFont = &lgfx::fonts::Font2;
+
+struct Gauge {
+    const char* label;
+    const char* unit;
+    uint16_t accent;
+    float lower;
+    float upper;
+    unsigned precision;
+};
+constexpr Gauge gauges[] = {
+    {"SOC", "%", teal, 0, 100, 1},
+    {"RANGE", "km", blue, 0, 400, 0},
+    {"BATT TEMP", "°C", amber, -30, 50, 0},
+    {"CONS", "kWh / 100 km", teal, 0, 40, 1},
+    {"HV VOLT", "V", blue, 300, 450, 1}
+};
+constexpr unsigned pageCount = sizeof(gauges) / sizeof(gauges[0]);
+constexpr unsigned rangePage = 1;
+constexpr unsigned consumptionPage = 3;
+
+struct GaugeFrame {
+    unsigned page = 0;
+    float fill = 0.0f;
+    char value[18]{};
+    char detail[32]{};
+    char progress[20]{};
+    uint16_t detailColor = muted;
+    bool connected = false;
+};
+
+struct GaugeSlide {
+    GaugeFrame from;
+    GaugeFrame to;
+    uint32_t started = 0;
+    int direction = 0;
+    int queuedDirection = 0;
+};
+
+GaugeSlide slide;
+constexpr uint32_t slideDuration = 260;
+constexpr uint32_t slideFrameInterval = 20;
+
+enum class GaugeBandKind { Heading, Value, Unit, Detail, Progress };
+
+struct GaugeBand {
+    GaugeBandKind kind;
+    int top;
+    int width;
+    int height;
+};
+
+constexpr GaugeBand gaugeBands[] = {
+    {GaugeBandKind::Heading, 60, 132, 21},
+    {GaugeBandKind::Value, 82, valueWidth, valueHeight},
+    {GaugeBandKind::Unit, 145, 146, 19},
+    {GaugeBandKind::Detail, 168, 128, 21},
+    {GaugeBandKind::Progress, 189, 84, 15},
+};
+
+void textAt(const char* label, int x, int y, const lgfx::IFont* font, uint16_t color,
+            uint16_t surface = background, int maxWidth = 0) {
+    canvas->setFont(font);
+    if (maxWidth > 0) {
+        const int width = canvas->textWidth(label);
+        if (width > maxWidth) canvas->setTextSize(float(maxWidth) / width, 1.0f);
+    }
+    canvas->setTextColor(color, surface);
+    canvas->setTextDatum(lgfx::textdatum_t::middle_center);
+    canvas->drawString(label, x, y);
+    canvas->setTextSize(1.0f);
+}
+
+void small(const char* label, int x, int y, uint16_t color = muted) {
+    textAt(label, x, y, textFont, color, background, 166);
+}
+
+void button(const char* label, int x, int y, int width, int height, uint16_t color = white) {
+    canvas->fillSmoothRoundRect(x - width / 2, y - height / 2, width, height, 8, card);
+    textAt(label, x, y, textFont, color, card, width - 12);
+}
+
+bool hit(const TouchEvent& event, int x, int y, int width, int height) {
+    return abs(event.x - x) <= width / 2 && abs(event.y - y) <= height / 2;
+}
+
+const char* statusLabel(LinkState state) {
+    switch (state) {
+        case LinkState::SelectAdapter: return "Select WiCAN in setup";
+        case LinkState::Scanning: return "Scanning for WiCAN";
+        case LinkState::Searching: return "Looking for WiCAN";
+        case LinkState::Connecting: return "Connecting";
+        case LinkState::Passkey: return "Enter BLE passcode";
+        case LinkState::PairingFailed: return "Pairing failed";
+        case LinkState::Reading: return "Reading AutoPID";
+        case LinkState::Online: return "WiCAN connected";
+        case LinkState::Waiting: return "WiCAN out of reach";
+        case LinkState::Paused: return "BLE paused";
+        case LinkState::Simulated: return "SIMULATED";
+        case LinkState::MissingTunnel: return "BLE HTTP unavailable";
+        case LinkState::BadResponse: return "AutoPID response error";
+        case LinkState::Unavailable: return "BLE unavailable";
+    }
+    return "";
+}
+
+void restoreHistory() {
+    if (!hasStore) return;
+    DriveHistory::Record best;
+    DriveHistory::Record candidate;
+    for (const char* slot : {"trip0", "trip1"}) {
+        if (store.getBytesLength(slot) != sizeof(candidate) ||
+            store.getBytes(slot, &candidate, sizeof(candidate)) != sizeof(candidate) ||
+            !DriveHistory::valid(candidate)) continue;
+        if (candidate.generation > best.generation) best = candidate;
+    }
+    history.restore(best);
+}
+
+void saveHistory() {
+    if (!hasStore || unsavedKm <= 0) return;
+    lastSave = millis();
+    const uint32_t generation = history.generation() + 1;
+    const auto& record = history.checkpoint(generation);
+    if (store.putBytes(generation & 1 ? "trip1" : "trip0", &record, sizeof(record)) == sizeof(record)) {
+        unsavedKm = 0;
+    } else {
+        // Keep the older slot selected for the next successful checkpoint.
+        history.checkpoint(generation - 1);
+        Serial.println("Drive history save failed");
+    }
+}
+
+void recordMotion(const LinkView& latest) {
+    if (simulated || latest.state != LinkState::Online || !latest.sample.motionTimeUs) {
+        if (previousMotion.timeUs && !simulated) saveHistory();
+        previousMotion = {};
+        return;
+    }
+    const auto& reading = latest.sample;
+    if (reading.motionTimeUs == previousMotion.timeUs) return;
+    const MotionSample next{reading.motionTimeUs, reading.speedKmh, reading.powerKw};
+    const auto delta = drivingInterval(previousMotion, next);
+    history.add(delta.km, delta.kWh);
+    unsavedKm += delta.km;
+    previousMotion = next;
+}
+
+VehicleSample demoSample() {
+    const float phase = ((millis() - demoStart) % 32000) / 32000.0f * 6.2831853f;
+    VehicleSample sample;
+    sample.soc = 68 + 21 * sinf(phase);
+    sample.temperatureC = 24 + 14 * sinf(phase + 0.9f);
+    sample.energyKWh = 0.445f * sample.soc;
+    sample.packVoltageV = 335 + 0.72f * sample.soc;
+    return sample;
+}
+
+uint16_t blend565Alpha(uint16_t base, uint16_t top, unsigned alpha) {
+    const unsigned inverse = 256 - alpha;
+    const unsigned red = ((base >> 11) * inverse + (top >> 11) * alpha + 128) >> 8;
+    const unsigned green = (((base >> 5) & 63) * inverse + ((top >> 5) & 63) * alpha + 128) >> 8;
+    const unsigned blue = ((base & 31) * inverse + (top & 31) * alpha + 128) >> 8;
+    return uint16_t((red << 11) | (green << 5) | blue);
+}
+
+uint16_t blend565(uint16_t base, uint16_t top, float coverage) {
+    return blend565Alpha(base, top, lroundf(coverage * 256));
+}
+
+struct GaugeArc {
+    int endX;
+    int endY;
+    bool wide;
+
+    explicit GaugeArc(float fraction)
+        : endX(lroundf(256 * cosf((135 + 270 * fraction) * DEG_TO_RAD))),
+          endY(lroundf(256 * sinf((135 + 270 * fraction) * DEG_TO_RAD))),
+          wide(fraction > 2.0f / 3.0f) {}
+
+    int coverage(int x, int y, int radialAlpha) const {
+        // Signed distances to the end rays, in 1/256-pixel units.
+        const int fromStart = -181 * (x + y);
+        const int fromEnd = x * endY - y * endX;
+        const int angleMargin = wide ? std::max(fromStart, fromEnd) : std::min(fromStart, fromEnd);
+        return std::max(0, std::min(radialAlpha, angleMargin + 128));
+    }
+};
+
+void drawGaugeArc(float fraction, uint16_t accent) {
+    constexpr int inner = 99;
+    constexpr int outer = 109;
+    constexpr int bottom = 78;
+    // At these radii a linear blend in squared distance approximates a
+    // one-pixel radial edge without a software square root for each pixel.
+    constexpr int innerEdge = inner * inner - inner;
+    constexpr int outerEdge = outer * outer + outer;
+    struct Span { uint8_t left; uint8_t right; };
+    static Span spans[outer + bottom + 1]{};
+    static bool spansReady = false;
+    if (!spansReady) {
+        for (int y = -outer; y <= bottom; ++y) {
+            const int right = sqrtf(std::max(0, outerEdge - y * y));
+            const int left = sqrtf(std::max(0, innerEdge - y * y));
+            spans[y + outer] = {uint8_t(std::max(left, y - 1)), uint8_t(right)};
+        }
+        spansReady = true;
+    }
+
+    static const GaugeArc track(1.0f);
+    const GaugeArc progress(fraction);
+    lgfx::rgb565_t row[outer * 2 + 1];
+    for (int y = -outer; y <= bottom; ++y) {
+        const Span span = spans[y + outer];
+        if (span.left > span.right) continue;
+        const auto paint = [&](int first, int last) {
+            for (int x = first; x <= last; ++x) {
+                const int radiusSquared = x * x + y * y;
+                const int innerAlpha = (radiusSquared - innerEdge) * 256 / (2 * inner);
+                const int outerAlpha = (outerEdge - radiusSquared) * 256 / (2 * outer);
+                const int radialAlpha = std::min(256, std::min(innerAlpha, outerAlpha));
+                const int trackAlpha = track.coverage(x, y, radialAlpha);
+                const int fillAlpha = fraction > 0 ? progress.coverage(x, y, trackAlpha) : 0;
+                if (fillAlpha == trackAlpha) {
+                    row[x - first] = blend565Alpha(background, accent, trackAlpha);
+                } else {
+                    const auto trackColor = blend565Alpha(background, card, trackAlpha);
+                    row[x - first] = fillAlpha ? blend565Alpha(trackColor, accent, fillAlpha) : trackColor;
+                }
+            }
+            canvas->pushImage(cx + first, cy + y, last - first + 1, 1, row);
+        };
+        if (span.left == 0) paint(-span.right, span.right);
+        else {
+            paint(-span.right, -span.left);
+            paint(span.left, span.right);
+        }
+    }
+}
+
+void drawDisc(int centerX, int centerY, int radius, uint16_t under, uint16_t color) {
+    lgfx::rgb565_t row[193];
+    for (int y = -radius; y <= radius; ++y) {
+        const int right = sqrtf((radius + 0.5f) * (radius + 0.5f) - y * y);
+        for (int x = -right; x <= right; ++x) {
+            const float distance = sqrtf(x * x + y * y);
+            const float alpha = std::min(1.0f, radius + 0.5f - distance);
+            row[x + right] = blend565(under, color, alpha);
+        }
+        display.pushImage(centerX - right, centerY + y, right * 2 + 1, 1, row);
+    }
+}
+
+void drawGaugeFace() {
+    constexpr uint16_t outline = 0x2167;
+    drawDisc(cx, cy, 96, background, outline);
+    drawDisc(cx, cy, 94, outline, face);
+    for (int tick = 0; tick <= 12; ++tick) {
+        const float angle = (135 + tick * 22.5f) * DEG_TO_RAD;
+        const int ax = lroundf(93 * cosf(angle));
+        const int ay = lroundf(93 * sinf(angle));
+        const int bx = lroundf(90 * cosf(angle));
+        const int by = lroundf(90 * sinf(angle));
+        display.drawLine(cx + ax, cy + ay, cx + bx, cy + by, uint16_t(0x4209));
+    }
+}
+
+void drawGaugeDots(unsigned selected) {
+    for (unsigned i = 0; i < pageCount; ++i) {
+        const bool active = i == selected;
+        const int x = cx + int(i) * 11 - int(pageCount - 1) * 11 / 2;
+        // Clear the wider dot when it loses selection.
+        drawDisc(x, 208, 4, face, face);
+        drawDisc(x, 208, active ? 3 : 2, face, active ? gauges[i].accent : muted);
+    }
+}
+
+GaugeFrame gaugeFrame(unsigned index) {
+    const Gauge& gauge = gauges[index];
+    const auto sample = simulated ? demoSample() : linkView.sample;
+    auto recent = history.recent(windowKm);
+    if (simulated) {
+        const float consumption = 17 + 3.5f * cosf(((millis() - demoStart) % 21000) / 3342.25f);
+        recent = {float(windowKm), windowKm * consumption / 100};
+    }
+    const float consumption = recentConsumption(recent);
+    const bool liveRangeInputs = simulated || sample.motionTimeUs;
+    const float range = std::isfinite(sample.energyKWh) && std::isfinite(consumption)
+                        ? sample.energyKWh * 100.0f / consumption : NAN;
+    const float values[] = {sample.soc, range, sample.temperatureC,
+                            liveRangeInputs ? consumption : NAN, sample.packVoltageV};
+    const float value = values[index];
+
+    GaugeFrame result;
+    result.page = index;
+    result.connected = !simulated && linkView.connected;
+    result.fill = std::isfinite(value)
+        ? std::max(0.0f, std::min(1.0f, (value - gauge.lower) / (gauge.upper - gauge.lower))) : 0;
+    if (std::isfinite(value)) {
+        if (value >= 9999) strlcpy(result.value, "9999+", sizeof(result.value));
+        else snprintf(result.value, sizeof(result.value), "%.*f", int(gauge.precision), double(value));
+    }
+    if (simulated) {
+        strlcpy(result.detail, "SIMULATED", sizeof(result.detail));
+        result.detailColor = amber;
+    } else if (!result.connected) {
+        strlcpy(result.detail, statusLabel(linkView.state), sizeof(result.detail));
+    } else if (std::isfinite(value)) {
+        strlcpy(result.detail, "Live", sizeof(result.detail));
+        result.detailColor = teal;
+    } else {
+        const bool waitingForHistory = liveRangeInputs && (index == consumptionPage ||
+            (index == rangePage && std::isfinite(sample.energyKWh)));
+        strlcpy(result.detail, waitingForHistory ? "Needs more data" : "No data", sizeof(result.detail));
+        result.detailColor = waitingForHistory ? amber : muted;
+    }
+    if (result.connected && (index == rangePage || index == consumptionPage) &&
+        (recent.km > 0 || !strcmp(result.detail, "Needs more data")) && recent.km + 0.001f < windowKm) {
+        snprintf(result.progress, sizeof(result.progress), "%.1f/%u km", double(recent.km), windowKm);
+    }
+    return result;
+}
+
+void drawBandText(const GaugeBand& band, const GaugeFrame& frame, int x, int y) {
+    const Gauge& gauge = gauges[frame.page];
+    switch (band.kind) {
+        case GaugeBandKind::Heading:
+            textAt(gauge.label, x, y, labelFont, gauge.accent, face, band.width);
+            break;
+        case GaugeBandKind::Value:
+            if (frame.value[0]) textAt(frame.value, x, y, valueFont, white, face, band.width);
+            else canvas->fillSmoothRoundRect(x - 18, y - 2, 36, 5, 2, muted);
+            break;
+        case GaugeBandKind::Unit:
+            textAt(gauge.unit, x, y, textFont, white, face, band.width);
+            break;
+        case GaugeBandKind::Detail: {
+            int textX = x;
+            int width = band.width - 2;
+            if (frame.connected) {
+                constexpr int slot = 15;
+                width -= slot;
+                canvas->setFont(textFont);
+                const int textWidth = std::min<int>(width, canvas->textWidth(frame.detail));
+                const int icon = x - (textWidth + slot) / 2 + 5;
+                canvas->drawLine(icon, y - 6, icon, y + 6, teal);
+                canvas->drawLine(icon, y - 6, icon + 4, y - 2, teal);
+                canvas->drawLine(icon + 4, y - 2, icon - 4, y + 4, teal);
+                canvas->drawLine(icon, y + 6, icon + 4, y + 2, teal);
+                canvas->drawLine(icon + 4, y + 2, icon - 4, y - 4, teal);
+                textX += slot / 2;
+            }
+            textAt(frame.detail, textX, y, textFont, frame.detailColor, face, width);
+            break;
+        }
+        case GaugeBandKind::Progress:
+            if (frame.progress[0]) textAt(frame.progress, x, y, textFont, muted, face, band.width - 2);
+            break;
+    }
+}
+
+void drawGaugeBand(const GaugeBand& band, const GaugeFrame& current, const GaugeFrame* incoming,
+                   int outgoingX, int incomingX) {
+    const int left = cx - band.width / 2;
+    const bool buffered = sprite.getBuffer();
+    const int x = buffered ? 0 : left;
+    const int y = buffered ? 0 : band.top;
+    const int middleX = x + band.width / 2;
+    const int middleY = y + band.height / 2;
+
+    if (buffered) canvas = &sprite;
+    canvas->setClipRect(x, y, band.width, band.height);
+    canvas->fillRect(x, y, band.width, band.height, face);
+    if (abs(outgoingX) < band.width) drawBandText(band, current, middleX + outgoingX, middleY);
+    if (incoming && abs(incomingX) < band.width) drawBandText(band, *incoming, middleX + incomingX, middleY);
+    canvas->clearClipRect();
+    if (buffered) {
+        canvas = &display;
+        display.setClipRect(left, band.top, band.width, band.height);
+        sprite.pushSprite(left, band.top);
+        display.waitDMA();
+        display.clearClipRect();
+    }
+}
+
+void drawGauge(bool newFace) {
+    const auto frame = gaugeFrame(page);
+    if (newFace) drawGaugeFace();
+    drawGaugeArc(frame.fill, gauges[page].accent);
+    for (const auto& band : gaugeBands) drawGaugeBand(band, frame, nullptr, 0, 0);
+    drawGaugeDots(page);
+}
+
+void beginSlide(int direction) {
+    const unsigned target = (int(page) + direction + int(pageCount)) % int(pageCount);
+    if (!sprite.getBuffer()) {
+        page = target;
+        dirty = true;
+        return;
+    }
+    if (slide.direction) {
+        slide.queuedDirection = direction;
+        return;
+    }
+    slide.from = gaugeFrame(page);
+    slide.to = gaugeFrame(target);
+    slide.direction = direction;
+    slide.started = millis();
+    dirty = true;
+}
+
+void drawSlide(uint32_t now) {
+    const float time = std::min(1.0f, (now - slide.started) / float(slideDuration));
+    const float eased = time * time * (3.0f - 2.0f * time);
+    constexpr int travel = valueWidth + 8;
+    const int distance = lroundf(travel * eased);
+    const int outgoingX = -slide.direction * distance;
+    const int incomingX = slide.direction * (travel - distance);
+    const float fill = slide.from.fill + (slide.to.fill - slide.from.fill) * eased;
+    const uint16_t accent = blend565(gauges[slide.from.page].accent, gauges[slide.to.page].accent, eased);
+    drawGaugeArc(fill, accent);
+    for (const auto& band : gaugeBands) drawGaugeBand(band, slide.from, &slide.to, outgoingX, incomingX);
+    drawGaugeDots(eased < 0.5f ? slide.from.page : slide.to.page);
+}
+
+const char* adapterLabel() { return adapter[0] ? adapter : "No adapter selected"; }
+
+void drawMenu() {
+    switch (screen) {
+        case Screen::Setup:
+            small("SETUP", cx, 30, teal);
+            button("Bluetooth", cx, 66, 160, 32);
+            button(simulated ? "Simulated data  ON" : "Simulated data  OFF", cx, 109, 188, 34,
+                   simulated ? amber : white);
+            button("Range window", cx, 152, 174, 34);
+            button("Done", cx, 197, 96, 28);
+            break;
+        case Screen::Bluetooth:
+            small("BLUETOOTH", cx, 29, teal);
+            small(adapterLabel(), cx, 50, white);
+            small(statusLabel(linkView.state), cx, 69);
+            button("Scan", 73, 103, 82, 32);
+            button(paused ? "Resume" : "Pause", 167, 103, 82, 32);
+            button("Reconnect", cx, 141, 150, 30);
+            button("Forget pairing", cx, 175, 140, 28);
+            button("Back", cx, 207, 72, 24);
+            break;
+        case Screen::Adapters:
+            small("SELECT WICAN", cx, 30, teal);
+            if (linkView.state == LinkState::Scanning) small("Scanning...", cx, 111);
+            else if (!linkView.adapterCount) small("No WiCAN found", cx, 111);
+            for (unsigned i = 0; i < 3 && i + listStart < linkView.adapterCount; ++i) {
+                button(linkView.adapters[i + listStart], cx, 70 + 37 * i, 164, 30);
+            }
+            if (linkView.adapterCount > 3) small("Swipe up or down for more", cx, 164);
+            button("Rescan", 79, 190, 75, 28);
+            button("Back", 161, 190, 75, 28);
+            break;
+        case Screen::Window: {
+            small("RANGE WINDOW", cx, 37, teal);
+            char label[22];
+            snprintf(label, sizeof(label), "%u km", windowKm);
+            textAt(label, cx, 88, labelFont, white);
+            button("- 5 km", 68, 139, 81, 37);
+            button("+ 5 km", 172, 139, 81, 37);
+            button("Done", cx, 192, 92, 29);
+            break;
+        }
+        case Screen::Passkey: {
+            small("BLE PASSCODE", cx, 23, teal);
+            char masked[12]{};
+            for (unsigned i = 0; i < 6; ++i) masked[i] = i < digitCount ? '*' : '_';
+            small(masked, cx, 43, white);
+            const char* keys[] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "Del", "0", "OK"};
+            for (int i = 0; i < 12; ++i) {
+                button(keys[i], 70 + 50 * (i % 3), 69 + 36 * (i / 3), 43, 30);
+            }
+            button("Cancel", cx, 209, 80, 24);
+            break;
+        }
+        case Screen::Forget:
+            small("FORGET PAIRING?", cx, 48, teal);
+            small(adapterLabel(), cx, 79, white);
+            button("Forget", cx, 126, 124, 34, amber);
+            button("Cancel", cx, 175, 120, 32);
+            break;
+        default: break;
+    }
+}
+
+void redraw() {
+    static Screen lastScreen = Screen::Setup;
+    const bool newFace = screen != lastScreen;
+    const uint32_t now = millis();
+    int queuedDirection = 0;
+    if (slide.direction && now - slide.started >= slideDuration) {
+        page = slide.to.page;
+        queuedDirection = slide.queuedDirection;
+        slide = {};
+    }
+    display.startWrite();
+    if (screen != Screen::Gauge || newFace) display.fillScreen(background);
+    if (screen == Screen::Gauge) {
+        if (slide.direction && !newFace) drawSlide(now);
+        else drawGauge(newFace);
+    }
+    else drawMenu();
+    display.endWrite();
+    lastScreen = screen;
+    lastDraw = now;
+    dirty = false;
+    if (queuedDirection) beginSlide(queuedDirection);
+}
+
+void open(Screen next) {
+    if (next != Screen::Gauge) slide = {};
+    screen = next;
+    dirty = true;
+}
+
+void toggleSimulation() {
+    if (!simulated) saveHistory();
+    simulated = !simulated;
+    if (!simulated) paused = false;
+    previousMotion = {};
+    demoStart = millis();
+    wican.simulate(simulated);
+    linkView = wican.view();
+    dirty = true;
+}
+
+void startScan() {
+    if (simulated) toggleSimulation();
+    paused = false;
+    listStart = 0;
+    wican.scan();
+    linkView = wican.view();
+    open(Screen::Adapters);
+}
+
+void chooseAdapter(unsigned index) {
+    if (index >= linkView.adapterCount) return;
+    strlcpy(adapter, linkView.adapters[index], sizeof(adapter));
+    if (hasStore) store.putString("adapter", adapter);
+    paused = false;
+    wican.select(adapter);
+    open(Screen::Bluetooth);
+}
+
+void handlePasskey(const TouchEvent& event) {
+    if (hit(event, cx, 209, 80, 24)) {
+        memset(digits, 0, sizeof(digits));
+        digitCount = 0;
+        paused = true;
+        wican.cancelPairing();
+        linkView = wican.view();
+        open(Screen::Bluetooth);
+        return;
+    }
+    const char keys[] = "123456789D0O";
+    for (int i = 0; i < 12; ++i) {
+        if (!hit(event, 70 + 50 * (i % 3), 69 + 36 * (i / 3), 43, 30)) continue;
+        if (keys[i] == 'D' && digitCount) {
+            digits[--digitCount] = '\0';
+        } else if (keys[i] == 'O' && digitCount == 6) {
+            wican.enterPasskey(strtoul(digits, nullptr, 10));
+            memset(digits, 0, sizeof(digits));
+            digitCount = 0;
+        } else if (keys[i] >= '0' && keys[i] <= '9' && digitCount < 6) {
+            digits[digitCount++] = keys[i];
+        }
+        dirty = true;
+        return;
+    }
+}
+
+void handleTouch(const TouchEvent& event) {
+    if (event.kind == TouchEvent::None) return;
+    if (screen == Screen::Gauge) {
+        if (event.kind == TouchEvent::Left) beginSlide(1);
+        else if (event.kind == TouchEvent::Right) beginSlide(-1);
+        else if (event.kind == TouchEvent::Hold && hit(event, cx, cy, 114, 110)) open(Screen::Setup);
+        else return;
+        dirty = true;
+        return;
+    }
+    if (screen == Screen::Adapters && (event.kind == TouchEvent::Up || event.kind == TouchEvent::Down)) {
+        if (event.kind == TouchEvent::Up && listStart + 3 < linkView.adapterCount) ++listStart;
+        if (event.kind == TouchEvent::Down && listStart) --listStart;
+        dirty = true;
+        return;
+    }
+    if (event.kind != TouchEvent::Tap) return;
+    switch (screen) {
+        case Screen::Setup:
+            if (hit(event, cx, 66, 160, 32)) open(Screen::Bluetooth);
+            else if (hit(event, cx, 109, 188, 34)) toggleSimulation();
+            else if (hit(event, cx, 152, 174, 34)) open(Screen::Window);
+            else if (hit(event, cx, 197, 96, 28)) open(Screen::Gauge);
+            break;
+        case Screen::Bluetooth:
+            if (hit(event, 73, 103, 82, 32)) startScan();
+            else if (hit(event, 167, 103, 82, 32) && !simulated) {
+                paused = !paused;
+                wican.pause(paused);
+                dirty = true;
+            } else if (hit(event, cx, 141, 150, 30) && adapter[0]) {
+                if (simulated) toggleSimulation();
+                paused = false;
+                wican.select(adapter);
+            } else if (hit(event, cx, 175, 140, 28) && adapter[0]) open(Screen::Forget);
+            else if (hit(event, cx, 207, 72, 24)) open(Screen::Setup);
+            break;
+        case Screen::Adapters:
+            for (unsigned i = 0; i < 3; ++i) {
+                if (hit(event, cx, 70 + 37 * i, 164, 30)) chooseAdapter(i + listStart);
+            }
+            if (hit(event, 79, 190, 75, 28)) startScan();
+            else if (hit(event, 161, 190, 75, 28)) {
+                wican.pause(paused);
+                open(Screen::Bluetooth);
+            }
+            break;
+        case Screen::Window:
+            if (hit(event, 68, 139, 81, 37) && windowKm > 10) windowKm -= 5;
+            if (hit(event, 172, 139, 81, 37) && windowKm < 200) windowKm += 5;
+            if (hit(event, cx, 192, 92, 29)) {
+                if (hasStore && store.getUShort("window", 50) != windowKm) store.putUShort("window", windowKm);
+                open(Screen::Setup);
+            }
+            dirty = true;
+            break;
+        case Screen::Passkey: handlePasskey(event); break;
+        case Screen::Forget:
+            if (hit(event, cx, 126, 124, 34)) {
+                adapter[0] = 0;
+                paused = false;
+                if (hasStore) store.remove("adapter");
+                wican.forget();
+                open(Screen::Bluetooth);
+            } else if (hit(event, cx, 175, 120, 32)) open(Screen::Bluetooth);
+            break;
+        default: break;
+    }
+}
+}  // namespace
+
+void beginGauge() {
+    Serial.begin(115200);
+    display.init();
+    display.setRotation(0);
+    display.setBrightness(160);
+    sprite.setColorDepth(16);
+    sprite.createSprite(valueWidth, valueHeight);
+    if (smoothLabel.loadFont(&labelData)) labelFont = &smoothLabel;
+    if (smoothValue.loadFont(&valueData)) valueFont = &smoothValue;
+    if (smoothText.loadFont(&textData)) textFont = &smoothText;
+    touch.begin();
+
+    // Keep the original NVS namespace so existing settings and drive history carry over.
+    hasStore = store.begin("peugeot-gauge", false);
+    if (hasStore) {
+        const unsigned saved = store.getUShort("window", 50);
+        if (saved >= 10 && saved <= 200 && saved % 5 == 0) windowKm = saved;
+        strlcpy(adapter, store.getString("adapter", "").c_str(), sizeof(adapter));
+        restoreHistory();
+    }
+    bleReady = wican.begin(adapter);
+    if (!bleReady) linkView.state = LinkState::Unavailable;
+    redraw();
+    Serial.println("e-CMP Gauge ready");
+    Serial.printf("Smooth fonts loaded: %u/3\n", unsigned(labelFont == &smoothLabel) +
+                  unsigned(valueFont == &smoothValue) + unsigned(textFont == &smoothText));
+    Serial.printf("Gauge value buffer: %u-bit, free heap: %u bytes\n",
+                  unsigned(sprite.getBuffer() ? sprite.getColorDepth() & 31 : 0),
+                  unsigned(ESP.getFreeHeap()));
+}
+
+void tickGauge() {
+    if (bleReady) {
+        const LinkView latest = wican.view();
+        if (latest.revision != linkView.revision) {
+            linkView = latest;
+            if (latest.state == LinkState::Online) lastTelemetry = millis();
+            recordMotion(latest);
+            if (latest.state == LinkState::Passkey && screen != Screen::Passkey) {
+                memset(digits, 0, sizeof(digits));
+                digitCount = 0;
+                open(Screen::Passkey);
+            } else if (latest.state != LinkState::Passkey && screen == Screen::Passkey) {
+                memset(digits, 0, sizeof(digits));
+                digitCount = 0;
+                open(Screen::Bluetooth);
+            }
+            dirty = true;
+        }
+        if (linkView.state == LinkState::Online && millis() - lastTelemetry > 4000) {
+            linkView.state = LinkState::Reading;
+            linkView.sample = {};
+            recordMotion(linkView);
+            dirty = true;
+        }
+    }
+    handleTouch(touch.read());
+    if (!simulated && unsavedKm > 0 &&
+        ((unsavedKm >= 1 && millis() - lastSave >= 15000) || millis() - lastSave >= 60000)) {
+        saveHistory();
+    }
+    const uint32_t elapsed = millis() - lastDraw;
+    if (slide.direction ? (dirty || elapsed >= slideFrameInterval) :
+        (dirty || (simulated && screen == Screen::Gauge && elapsed >= 150))) redraw();
+    delay(slide.direction ? 2 : 8);
+}

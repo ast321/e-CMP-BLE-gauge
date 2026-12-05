@@ -1,0 +1,65 @@
+# e-CMP Gauge
+
+Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro**. The five swipeable pages show SOC, estimated range, battery temperature, recent consumption, and high-voltage battery voltage. The reference setup is a **50 kWh Peugeot e-2008** with **WiCAN Pro 6.0.0-beta.17**. Other e-CMP vehicles still need validation.
+
+## Build and upload
+
+1. In Arduino IDE, add the [Espressif board index](https://espressif.github.io/arduino-esp32/package_esp32_index.json) under **File → Preferences → Additional boards manager URLs**. Install **esp32 by Espressif Systems 3.3.12** in Boards Manager.
+2. In Library Manager install **LovyanGFX 1.2.32**, **NimBLE-Arduino 2.3.8**, and **ArduinoJson 7.4.3**. These are the target versions for the first hardware build.
+3. Open `e-CMP-gauge/e-CMP-gauge.ino`. Choose **ESP32C3 Dev Module**, **4 MB flash**, **USB CDC On Boot → Enabled**, and **Default 4MB with spiffs**. Select the gauge's USB serial port. Windows detected it as **COM3** on the development computer.
+4. Click **Verify**, then **Upload**. Use normal upload first. If the uploader cannot connect to the bootloader, hold **BOOT**, briefly press **RST**, then release **BOOT**. Select the newly enumerated port if it changes and retry. A normal reset starts the flashed sketch.
+
+The sketch uses the board's native USB and drives the display with LovyanGFX and the CST816 touchscreen over I²C. The wiring lives in `Board.h`. [Board reference](https://github.com/edwinm/kitchen-timer-for-esp32-c3-1.28-round-display)
+
+If Arduino IDE still reports **Missing FQBN** with the core installed, close the sketch window and reopen `e-CMP-gauge/e-CMP-gauge.ino` from **File → Open**. Confirm that the toolbar in that window shows **ESP32C3 Dev Module**. The project also declares the default target in `sketch.yaml` for Arduino CLI. To bypass the IDE's board selector, run this from the project directory using the CLI bundled with a per-user Arduino IDE installation.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\arduino-ide\resources\app\lib\backend\resources\arduino-cli.exe" --config-file "$env:USERPROFILE\.arduinoIDE\arduino-cli.yaml" compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc" .\e-CMP-gauge
+```
+
+## Use on the bench or in the car
+
+- Swipe left or right to cycle through gauges. Hold the center of a gauge to open **Setup**.
+- In Setup, turn **Simulated data** on to see all five gauges update without a WiCAN connection. Every gauge shows **SIMULATED**. The display releases BLE while simulation runs and keeps real driving history intact. Turn the option off to return to live mode. Each power-up starts in live mode.
+- The Bluetooth icon indicates a BLE connection. **Live** means the current page can show a valid reading. **No data** means a required reading is missing, invalid, or stale. **Needs more data** means a calculated gauge is waiting for enough valid driving history. A dash replaces any unavailable reading.
+- In **Setup → Bluetooth → Scan**, choose the adapter and enter its passcode when prompted. The display remembers the selection and bond. Use **Pause** to release BLE while the display stays powered. Use **Reconnect** to retry immediately after a failure.
+- In **Setup → Range window**, choose 10–200 km in 5 km steps and tap **Done** to save. The default is 50 km. A provisional estimate becomes available after 5 km of valid driving.
+
+## WiCAN setup and AutoPID signals
+
+Enable Bluetooth and the BLE HTTP tunnel on the WiCAN. The display reads `GET /api/autopid` over the authenticated BLE tunnel and uses WiCAN timestamps to age out readings. WiCAN handles vehicle polling. [BLE settings](https://docs.meatpi.com/wican-pro/connectivity/bluetooth/) · [BLE HTTP tunnel](https://docs.meatpi.com/wican-pro/reference/ble-api/http-over-ble/) · [AutoPID API](https://docs.meatpi.com/wican-pro/reference/http-api/vehicle/)
+
+From a browser on the same Wi-Fi network, open the timestamped snapshot to inspect the exact inputs the display sees. The flat snapshot lists the latest values, while the configuration endpoint lists the configured PIDs and polling groups. Use **Pause** in the display's Bluetooth menu if the BLE connection suspends Wi-Fi. Substitute your WiCAN's current IP address if it changes. [Timestamped snapshot](http://WICAN_IP_ADDRESS/api/autopid) · [Flat values](http://WICAN_IP_ADDRESS/api/autopid/data) · [PID configuration](http://WICAN_IP_ADDRESS/api/autopid/config)
+
+### Peugeot e-2008 reference setup
+
+The reference car uses the Peugeot e-208 AutoPID profile. [wican-autopid-proposed.json](wican-autopid-proposed.json) extends that car's six exported rows with the four custom rows below. It assigns `HV_V`, pack current, and speed to the 1 s `drive` group. When applying the example to the reference car, save a copy of its current Raw Config and compare it with the six-row export before pasting the example into **Automate → Parameters → Raw Config**. Apply the configuration and test the rows while the car is parked in **READY**. [WiCAN AutoPID setup](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/#the-parameters-page)
+
+In the WiCAN **AutoPID settings**, enable custom polling (`custom_enabled`) and set **Custom PID init** (`custom_init`) to `ATSP6;ATST96;`. This initializes the CAN protocol and timeout for the custom rows. The per-row `init` strings in Raw Config select each ECU. These are separate settings, so restore **Custom PID init** as well if you migrate the Raw Config to another WiCAN. [AutoPID settings on this WiCAN](http://WICAN_IP_ADDRESS/api/settings/autopid)
+
+The e-208 profile already publishes `SOC` (%) and `HV_V` (V). Use the existing `VehicleSpeed` parameter in km/h if it works. Add the missing parameters individually in WiCAN **Automate → Parameters**, using the custom PID editor. Put speed, voltage, and current in a group that updates about once a second. Slower polling is sufficient for SOC, remaining energy, and temperature. Keep the existing Home Assistant destination and profile rows. [e-208 profile](https://github.com/meatpiHQ/wican-fw/blob/main/vehicle_profiles/peugeot/e-208.json) · [AutoPID configuration](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/)
+
+| Parameter name | Unit | Request | TX / RX | WiCAN expression to verify |
+|---|---|---|---|---|
+| `PACK_CURRENT_A` | A | `22D8161` | `6B4 / 694` | `[B4:B7]/64-1200` |
+| `REMAINING_KWH` | kWh | `22D8651` | `6B4 / 694` | `[B4:B5]/64` |
+| `PACK_TEMP_C` | degC | `22D8771` | `6B4 / 694` | `B4-40` |
+| `SPEED_KMH` | km/h | `22D4021` | `6A2 / 682` | `[B4:B5]/128` |
+
+Use the corresponding header, flow-control header, and response filter in each custom row. For example, the BMS row initialization is `ATSH6B4;ATFCSH6B4;ATFCSD300000;ATFCSM1;ATCRA694;`. For speed use `ATSH6A2;ATFCSH6A2;ATFCSD300000;ATFCSM1;ATCRA682;`. If your editor has a separate response header field, enter the RX address there. [e-CMP reference implementation](https://github.com/nickn17/evDash/blob/master/src/CarPeugeotE208.cpp) · [WiCAN 50 kWh e-CMP example](https://github.com/meatpiHQ/wican-fw/blob/main/vehicle_profiles/opel/mokka-e.json)
+
+Use WiCAN's **Test** action for each added row and compare the readings with the car or a trusted OBD app before using the estimate. Confirm that current is positive under acceleration and negative during regeneration. The temperature page uses the dedicated `PACK_TEMP_C` signal because published references disagree about whether the stock `BATT_TEMP` parameter is pack or ambient temperature. If a valid `HV_KWH_R` is already available with unit Wh or kWh, the display can also use it for remaining energy. The current and speed expressions follow the measurements in the e-CMP car file. [e-CMP diagnostic signal reference](https://github.com/EsaHub/EscoEvObdScanner/blob/main/EscoEvObdScanner/cars/stellantis-ecmp.json)
+
+### What to verify for another e-CMP vehicle
+
+- Keep the vehicle's own WiCAN profile. Verify its protocol, ECU addresses, PID requests, and decode expressions, then map its readings to the names and units the firmware expects. The reference JSON includes vehicle-specific requests and replaces the AutoPID tables when applied through Raw Config.
+- The firmware expects `SOC` (%), `HV_V` (V), `PACK_TEMP_C` (°C), `PACK_CURRENT_A` (A, discharge positive), `SPEED_KMH` or `VehicleSpeed` (km/h), and `REMAINING_KWH` (kWh) or `HV_KWH_R` with its unit set to Wh or kWh. The name mapping is fixed in the decoder. Select and configure the vehicle profile in WiCAN.
+- The decoder currently accepts 200–500 V and up to 60 kWh remaining. The voltage gauge uses a 300–450 V arc. Validate these limits and the temperature, range, and consumption scales against each supported pack variant.
+
+## Range and commissioning
+
+Range is remaining battery energy divided by recent net driving consumption. The display integrates speed and pack power while moving. Regeneration reduces the net energy used. Stopped intervals and telemetry gaps are skipped. The newest 200 km are retained in distance bins and the oldest bin of the selected window is prorated. History is saved periodically to alternating, checksummed flash records. An abrupt shutdown can discard the most recent unsaved samples.
+
+First try the BLE scan while parked at home. WiCAN may temporarily pause Wi-Fi and Home Assistant updates while the BLE connection is active, depending on its radio arbitration settings. Pause Bluetooth on the display or power it off and check that Home Assistant updates resume. Verify live logging and reconnection on a drive, then repeat the ignition-cycle check with normal WiCAN sleep restored. [WiCAN radio arbitration](https://docs.meatpi.com/wican-pro/connectivity/wifi/#wifi-and-bluetooth-radio-arbitration)
+
+The host-side test in `tests/drive_history.cpp` uses standard C++17 and checks startup, range arithmetic, regen, distance windows, and damaged checkpoints. The reference setup has displayed live AutoPID data over BLE. Drive history, the range estimate, and compatibility with other e-CMP variants still need on-road validation.
