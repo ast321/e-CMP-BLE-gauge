@@ -46,10 +46,11 @@ private:
 };
 
 struct TouchEvent {
-    enum Kind { None, Tap, Hold, Left, Right, Up, Down };
+    enum Kind { None, Tap, Hold, Left, Right, Up, Down, VerticalDrag };
     Kind kind = None;
     int x = 0;
     int y = 0;
+    int deltaY = 0;
 };
 
 class RoundTouch {
@@ -68,7 +69,7 @@ public:
         attachInterruptArg(interruptPin, interrupt, this, FALLING);
     }
 
-    TouchEvent read() {
+    TouchEvent read(int verticalThreshold = 38) {
         const uint32_t now = millis();
         if (!pending && (!tracking || now - lastRead < 24)) return {};
         pending = false;
@@ -98,9 +99,16 @@ public:
             if (!tracking) {
                 tracking = true;
                 consumed = false;
+                verticalDrag = false;
                 started = now;
                 startX = x;
                 startY = y;
+            }
+            if (verticalDrag) {
+                const int deltaY = y - lastY;
+                lastY = y;
+                if (deltaY) return {TouchEvent::VerticalDrag, x, y, deltaY};
+                return {};
             }
             if (consumed) return {};
             const int dx = x - startX;
@@ -109,9 +117,11 @@ public:
                 consumed = true;
                 return {dx > 0 ? TouchEvent::Right : TouchEvent::Left, startX, startY};
             }
-            if (abs(dy) >= 38 && abs(dy) > abs(dx) * 1.3f) {
+            if (abs(dy) >= verticalThreshold && abs(dy) > abs(dx) * 1.3f) {
                 consumed = true;
-                return {dy > 0 ? TouchEvent::Down : TouchEvent::Up, startX, startY};
+                verticalDrag = true;
+                lastY = y;
+                return {dy > 0 ? TouchEvent::Down : TouchEvent::Up, startX, startY, dy};
             }
             if ((gesture == 0x0C || now - started >= 650) && abs(dx) < 18 && abs(dy) < 18) {
                 consumed = true;
@@ -161,10 +171,12 @@ private:
     volatile bool pending = false;
     bool tracking = false;
     bool consumed = false;
+    bool verticalDrag = false;
     uint32_t started = 0;
     uint32_t lastRead = 0;
     uint32_t lastContact = 0;
     uint32_t lastAction = 0;
     int startX = 0;
     int startY = 0;
+    int lastY = 0;
 };

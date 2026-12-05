@@ -7,6 +7,48 @@ namespace {
 bool near(float actual, float expected) {
     return std::abs(actual - expected) < 0.001f;
 }
+
+void testRollingConsumption() {
+    RollingConsumption rolling;
+    MotionSample sample{1000000, 60, 12};
+    auto advance = [&](uint32_t elapsedUs, float speedKmh, float powerKw) {
+        const MotionSample next{sample.timeUs + elapsedUs, speedKmh, powerKw};
+        rolling.add(sample, next, drivingInterval(sample, next));
+        sample = next;
+    };
+
+    assert(std::isnan(rolling.average(5)));
+    advance(1000000, 60, 12);
+    assert(std::isnan(rolling.average(5)));
+    assert(near(rolling.average(1), 20));
+    for (int i = 0; i < 4; ++i) advance(1000000, 60, 12);
+    assert(near(rolling.average(5), 20));
+
+    // Clip an interval at the cutoff and weight by distance as speed changes.
+    advance(1500000, 120, 0);
+    assert(near(rolling.average(1), 100.0f * 6 / 90));
+    assert(near(rolling.average(2), 100.0f * (12 * 0.5f + 6 * 1.5f) / (60 * 0.5f + 90 * 1.5f)));
+    advance(1000000, 120, -24);
+    advance(1000000, 120, -24);
+    assert(near(rolling.average(1), -20));
+    advance(1000000, 0, 0);
+    assert(std::isnan(rolling.average(1)));
+    advance(1000000, 60, 12);
+    assert(std::isnan(rolling.average(1)));
+    advance(1000000, 60, 12);
+    assert(near(rolling.average(1), 20));
+
+    advance(maxMotionGapUs + 1, 60, 12);
+    assert(std::isnan(rolling.average(1)));
+    for (int i = 0; i < 59; ++i) advance(1000000, 60, 12);
+    assert(std::isnan(rolling.average(60)));
+    for (int i = 0; i < 100; ++i) advance(1000000, 60, 12);
+    assert(near(rolling.average(60), 20));
+    assert(std::isnan(rolling.average(0)));
+    assert(std::isnan(rolling.average(61)));
+    rolling.reset();
+    assert(std::isnan(rolling.average(1)));
+}
 }
 
 int main() {
@@ -54,5 +96,6 @@ int main() {
     assert(drivingInterval(initial, {5000000, 72, 36}).km == 0);
     assert(drivingInterval(initial, {1000000, 72, 36}).km == 0);
     assert(drivingInterval(initial, {2000000, 0, 36}).km == 0);
+    testRollingConsumption();
     std::puts("Drive history tests passed");
 }

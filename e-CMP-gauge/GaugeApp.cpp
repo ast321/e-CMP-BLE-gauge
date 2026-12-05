@@ -14,6 +14,7 @@ lgfx::LGFXBase* canvas = &display;
 Preferences store;
 Wican wican;
 DriveHistory history;
+RollingConsumption rollingConsumption;
 MotionSample previousMotion;
 LinkView linkView;
 char adapter[24]{};
@@ -22,7 +23,14 @@ bool bleReady = false;
 bool simulated = false;
 bool paused = false;
 bool dirty = true;
+constexpr int minBrightness = 32;
+constexpr int maxBrightness = 255;
+constexpr uint8_t defaultBrightness = 160;
+uint8_t brightness = defaultBrightness;
+bool brightnessChanged = false;
+uint32_t brightnessChangedAt = 0;
 unsigned windowKm = 50;
+int consumptionSeconds = RollingConsumption::defaultSeconds;
 unsigned page = 0;
 unsigned listStart = 0;
 uint32_t demoStart = 0;
@@ -30,8 +38,15 @@ uint32_t lastDraw = 0;
 uint32_t lastTelemetry = 0;
 uint32_t lastSave = 0;
 float unsavedKm = 0;
-enum class Screen { Gauge, Setup, Bluetooth, Adapters, Window, Passkey, Forget };
+enum class Screen {
+    Gauge, Setup, GaugePages, Bluetooth, Adapters, Window, ConsumptionWindow, Passkey, Forget, ResetDrive
+};
 Screen screen = Screen::Gauge;
+bool resetDriveFailed = false;
+int setupScroll = 0;
+bool showSoh = false;
+int gaugePagesScroll = 0;
+bool lastGaugeWarning = false;
 char digits[7]{};
 unsigned digitCount = 0;
 
@@ -47,6 +62,7 @@ constexpr int cx = 120;
 constexpr int cy = 120;
 constexpr int valueWidth = 164;
 constexpr int valueHeight = 62;
+constexpr int menuWidth = 200;
 
 lgfx::PointerWrapper labelData(GaugeFontData::labelVlw, sizeof(GaugeFontData::labelVlw));
 lgfx::PointerWrapper valueData(GaugeFontData::valueVlw, sizeof(GaugeFontData::valueVlw));
@@ -69,13 +85,41 @@ struct Gauge {
 constexpr Gauge gauges[] = {
     {"SOC", "%", teal, 0, 100, 1},
     {"RANGE", "km", blue, 0, 400, 0},
-    {"BATT TEMP", "°C", amber, -30, 50, 0},
     {"CONS", "kWh / 100 km", teal, 0, 40, 1},
-    {"HV VOLT", "V", blue, 300, 450, 1}
+    {"AVG CONS", "kWh / 100 km", teal, 0, 40, 1},
+    {"KWH", "kWh", teal, 0, 50, 1},
+    {"BATT TEMP", "°C", amber, -30, 50, 0},
+    {"HV VOLT", "V", blue, 300, 450, 0},
+    {"HV CURR", "A", blue, -200, 500, 0}
 };
 constexpr unsigned pageCount = sizeof(gauges) / sizeof(gauges[0]);
 constexpr unsigned rangePage = 1;
-constexpr unsigned consumptionPage = 3;
+constexpr unsigned instantConsumptionPage = 2;
+constexpr unsigned averageConsumptionPage = 3;
+constexpr unsigned energyPage = 4;
+constexpr unsigned currentPage = 7;
+constexpr uint8_t allGaugePages = (1u << pageCount) - 1;
+uint8_t visibleGauges = allGaugePages;
+
+bool gaugeVisible(unsigned index) { return visibleGauges & (1u << index); }
+
+unsigned nextVisibleGauge(unsigned current, int direction) {
+    do {
+        current = (int(current) + direction + int(pageCount)) % int(pageCount);
+    } while (!gaugeVisible(current));
+    return current;
+}
+
+constexpr int menuListTop = 50;
+constexpr int menuListHeight = 138;
+constexpr int menuListBottom = menuListTop + menuListHeight;
+constexpr int menuRowSpacing = 52;
+constexpr int menuRowY(unsigned row) { return menuListTop + 23 + menuRowSpacing * int(row); }
+constexpr int menuRowWidth = 184;
+constexpr int menuRowHeight = 36;
+constexpr int menuFooterY = 210;
+constexpr int menuFooterWidth = 88;
+constexpr int menuFooterHeight = 28;
 
 struct GaugeFrame {
     unsigned page = 0;
@@ -175,12 +219,14 @@ void restoreHistory() {
     history.restore(best);
 }
 
+const char* historySlot(uint32_t generation) { return generation & 1 ? "trip1" : "trip0"; }
+
 void saveHistory() {
     if (!hasStore || unsavedKm <= 0) return;
     lastSave = millis();
     const uint32_t generation = history.generation() + 1;
     const auto& record = history.checkpoint(generation);
-    if (store.putBytes(generation & 1 ? "trip1" : "trip0", &record, sizeof(record)) == sizeof(record)) {
+    if (store.putBytes(historySlot(generation), &record, sizeof(record)) == sizeof(record)) {
         unsavedKm = 0;
     } else {
         // Keep the older slot selected for the next successful checkpoint.
@@ -189,16 +235,35 @@ void saveHistory() {
     }
 }
 
+bool resetDriveData() {
+    if (!hasStore) return false;
+    const uint32_t previousGeneration = history.generation();
+    const uint32_t generation = previousGeneration + 1;
+    DriveHistory empty;
+    const auto& record = empty.checkpoint(generation);
+    // Keep the old history recoverable until the empty checkpoint has been committed.
+    if (store.putBytes(historySlot(generation), &record, sizeof(record)) != sizeof(record)) return false;
+    if (store.isKey(historySlot(previousGeneration))) store.remove(historySlot(previousGeneration));
+    history = empty;
+    previousMotion = {};
+    rollingConsumption.reset();
+    unsavedKm = 0;
+    lastSave = millis();
+    return true;
+}
+
 void recordMotion(const LinkView& latest) {
     if (simulated || latest.state != LinkState::Online || !latest.sample.motionTimeUs) {
         if (previousMotion.timeUs && !simulated) saveHistory();
         previousMotion = {};
+        rollingConsumption.reset();
         return;
     }
     const auto& reading = latest.sample;
     if (reading.motionTimeUs == previousMotion.timeUs) return;
     const MotionSample next{reading.motionTimeUs, reading.speedKmh, reading.powerKw};
     const auto delta = drivingInterval(previousMotion, next);
+    rollingConsumption.add(previousMotion, next, delta);
     history.add(delta.km, delta.kWh);
     unsavedKm += delta.km;
     previousMotion = next;
@@ -211,7 +276,17 @@ VehicleSample demoSample() {
     sample.temperatureC = 24 + 14 * sinf(phase + 0.9f);
     sample.energyKWh = 0.445f * sample.soc;
     sample.packVoltageV = 335 + 0.72f * sample.soc;
+    sample.packCurrentA = 140 + 320 * sinf(phase + 2.0f);
     return sample;
+}
+
+float demoInstantConsumption() {
+    constexpr uint32_t periodMs = 18000;
+    constexpr float cycle = 6.2831853f;
+    const float phase = ((millis() - demoStart) % periodMs) * cycle / periodMs;
+    const float span = consumptionSeconds * 1000 * cycle / periodMs;
+    // Average the demo's sinusoidal consumption over the selected time window.
+    return 19 + 10 * (sinf(phase) - sinf(phase - span)) / span;
 }
 
 uint16_t blend565Alpha(uint16_t base, uint16_t top, unsigned alpha) {
@@ -324,12 +399,17 @@ void drawGaugeFace() {
 }
 
 void drawGaugeDots(unsigned selected) {
+    constexpr int y = 226;
+    unsigned visibleCount = 0;
+    for (unsigned i = 0; i < pageCount; ++i) visibleCount += gaugeVisible(i);
+    unsigned position = 0;
     for (unsigned i = 0; i < pageCount; ++i) {
+        if (!gaugeVisible(i)) continue;
         const bool active = i == selected;
-        const int x = cx + int(i) * 11 - int(pageCount - 1) * 11 / 2;
+        const int x = cx + int(position++) * 11 - int(visibleCount - 1) * 11 / 2;
         // Clear the wider dot when it loses selection.
-        drawDisc(x, 208, 4, face, face);
-        drawDisc(x, 208, active ? 3 : 2, face, active ? gauges[i].accent : muted);
+        drawDisc(x, y, 4, background, background);
+        drawDisc(x, y, active ? 3 : 2, background, active ? gauges[i].accent : muted);
     }
 }
 
@@ -343,17 +423,23 @@ GaugeFrame gaugeFrame(unsigned index) {
     }
     const float consumption = recentConsumption(recent);
     const bool liveRangeInputs = simulated || sample.motionTimeUs;
+    const bool liveInstantInputs = linkView.state == LinkState::Online &&
+        sample.motionTimeUs && sample.speedKmh >= minDrivingSpeedKmh;
+    const float instant = simulated ? demoInstantConsumption() :
+        (liveInstantInputs ? rollingConsumption.average(consumptionSeconds) : NAN);
     const float range = std::isfinite(sample.energyKWh) && std::isfinite(consumption)
                         ? sample.energyKWh * 100.0f / consumption : NAN;
-    const float values[] = {sample.soc, range, sample.temperatureC,
-                            liveRangeInputs ? consumption : NAN, sample.packVoltageV};
+    const float values[] = {sample.soc, range, instant, liveRangeInputs ? consumption : NAN,
+                            sample.energyKWh, sample.temperatureC, sample.packVoltageV, sample.packCurrentA};
     const float value = values[index];
+    const float upper = index == energyPage && std::isfinite(sample.packCapacityKWh)
+        ? sample.packCapacityKWh : gauge.upper;
 
     GaugeFrame result;
     result.page = index;
     result.connected = !simulated && linkView.connected;
     result.fill = std::isfinite(value)
-        ? std::max(0.0f, std::min(1.0f, (value - gauge.lower) / (gauge.upper - gauge.lower))) : 0;
+        ? std::clamp((value - gauge.lower) / (upper - gauge.lower), 0.0f, 1.0f) : 0;
     if (std::isfinite(value)) {
         if (value >= 9999) strlcpy(result.value, "9999+", sizeof(result.value));
         else snprintf(result.value, sizeof(result.value), "%.*f", int(gauge.precision), double(value));
@@ -367,12 +453,15 @@ GaugeFrame gaugeFrame(unsigned index) {
         strlcpy(result.detail, "Live", sizeof(result.detail));
         result.detailColor = teal;
     } else {
-        const bool waitingForHistory = liveRangeInputs && (index == consumptionPage ||
-            (index == rangePage && std::isfinite(sample.energyKWh)));
+        const bool waitingForHistory = (index == instantConsumptionPage && liveInstantInputs) ||
+            (liveRangeInputs && (index == averageConsumptionPage ||
+             (index == rangePage && std::isfinite(sample.energyKWh))));
         strlcpy(result.detail, waitingForHistory ? "Needs more data" : "No data", sizeof(result.detail));
         result.detailColor = waitingForHistory ? amber : muted;
     }
-    if (result.connected && (index == rangePage || index == consumptionPage) &&
+    if (index == instantConsumptionPage) {
+        snprintf(result.progress, sizeof(result.progress), "%d s avg", consumptionSeconds);
+    } else if (result.connected && (index == rangePage || index == averageConsumptionPage) &&
         (recent.km > 0 || !strcmp(result.detail, "Needs more data")) && recent.km + 0.001f < windowKm) {
         snprintf(result.progress, sizeof(result.progress), "%.1f/%u km", double(recent.km), windowKm);
     }
@@ -450,7 +539,8 @@ void drawGauge(bool newFace) {
 }
 
 void beginSlide(int direction) {
-    const unsigned target = (int(page) + direction + int(pageCount)) % int(pageCount);
+    const unsigned target = nextVisibleGauge(page, direction);
+    if (target == page) return;
     if (!sprite.getBuffer()) {
         page = target;
         dirty = true;
@@ -483,16 +573,117 @@ void drawSlide(uint32_t now) {
 
 const char* adapterLabel() { return adapter[0] ? adapter : "No adapter selected"; }
 
+enum class SetupAction { Open, Simulation, ShowSoh };
+
+struct SetupOption {
+    const char* label;
+    Screen target = Screen::Setup;
+    SetupAction action = SetupAction::Open;
+};
+constexpr SetupOption setupOptions[] = {
+    {"Bluetooth", Screen::Bluetooth},
+    {"Simulated data", Screen::Setup, SetupAction::Simulation},
+    {"Gauge pages", Screen::GaugePages},
+    {"Range window", Screen::Window},
+    {"Consumption window", Screen::ConsumptionWindow},
+    {"Battery SOH", Screen::Setup, SetupAction::ShowSoh},
+    {"Reset drive data", Screen::ResetDrive}
+};
+
+bool isScrollMenu() {
+    return screen == Screen::Setup || screen == Screen::GaugePages;
+}
+
+int& menuScroll() {
+    return screen == Screen::Setup ? setupScroll : gaugePagesScroll;
+}
+
+unsigned menuRowCount() {
+    return screen == Screen::Setup ? sizeof(setupOptions) / sizeof(setupOptions[0]) : pageCount;
+}
+
+int menuMaxScroll(unsigned rows) {
+    return menuRowY(rows - 1) + menuRowHeight / 2 + 5 - menuListBottom;
+}
+
+void drawMenuRow(unsigned row, int x, int y) {
+    if (screen == Screen::Setup) {
+        const auto& option = setupOptions[row];
+        if (option.action == SetupAction::Simulation) {
+            button(simulated ? "Simulated data  ON" : "Simulated data  OFF", x, y,
+                   menuRowWidth, menuRowHeight, simulated ? amber : white);
+        } else if (option.action == SetupAction::ShowSoh && showSoh) {
+            const float soh = simulated ? 96.4f : linkView.sample.soh;
+            char label[32];
+            uint16_t color = muted;
+            if (std::isfinite(soh)) {
+                snprintf(label, sizeof(label), "SOH  %.1f%%%s", double(soh), simulated ? "  (sim)" : "");
+                color = simulated ? amber : white;
+            } else {
+                strlcpy(label, "SOH  No data", sizeof(label));
+            }
+            button(label, x, y, menuRowWidth, menuRowHeight, color);
+        } else {
+            button(option.label, x, y, menuRowWidth, menuRowHeight);
+        }
+    } else {
+        const bool visible = gaugeVisible(row);
+        char label[32];
+        snprintf(label, sizeof(label), "%s   %s", gauges[row].label, visible ? "ON" : "OFF");
+        button(label, x, y, menuRowWidth, menuRowHeight, visible ? teal : muted);
+    }
+}
+
+void drawScrollMenu() {
+    display.fillRect(cx - 88, 18, 176, 24, background);
+    if (screen == Screen::GaugePages && lastGaugeWarning) {
+        small("Keep one gauge on", cx, 30, amber);
+    } else {
+        small(screen == Screen::Setup ? "SETUP" : "GAUGE PAGES", cx, 30, teal);
+    }
+
+    const unsigned rows = menuRowCount();
+    const int offset = menuScroll();
+    const int maxScroll = menuMaxScroll(rows);
+    const int thumbHeight = menuListHeight * menuListHeight / (menuListHeight + maxScroll);
+    const int thumbY = menuListTop + (menuListHeight - thumbHeight) * offset / maxScroll;
+    constexpr int left = cx - menuWidth / 2;
+    constexpr int scrollbarX = 216;
+    const bool buffered = sprite.getBuffer();
+    for (int top = menuListTop; top < menuListBottom; top += valueHeight) {
+        const int height = std::min(valueHeight, menuListBottom - top);
+        const int x = buffered ? 0 : left;
+        const int y = buffered ? 0 : top;
+        if (buffered) canvas = &sprite;
+        canvas->setClipRect(x, y, menuWidth, height);
+        canvas->fillRect(x, y, menuWidth, height, background);
+        for (unsigned row = 0; row < rows; ++row) {
+            const int center = menuRowY(row) - offset;
+            if (center + menuRowHeight / 2 <= top || center - menuRowHeight / 2 >= top + height) continue;
+            drawMenuRow(row, x + menuWidth / 2, y + center - top);
+        }
+        canvas->fillRoundRect(x + scrollbarX - left, y + menuListTop - top, 3, menuListHeight, 1, card);
+        canvas->fillRoundRect(x + scrollbarX - left, y + thumbY - top, 3, thumbHeight, 1, muted);
+        canvas->clearClipRect();
+        if (buffered) {
+            canvas = &display;
+            display.setClipRect(left, top, menuWidth, height);
+            sprite.pushSprite(left, top);
+            display.waitDMA();
+            display.clearClipRect();
+        }
+    }
+    canvas->fillSmoothRoundRect(cx - menuFooterWidth / 2, menuFooterY - menuFooterHeight / 2,
+                                menuFooterWidth, menuFooterHeight, 8, card);
+    canvas->drawWideLine(cx - 8, menuFooterY, cx + 9, menuFooterY, 1.25f, white);
+    canvas->drawWideLine(cx - 8, menuFooterY, cx - 1, menuFooterY - 7, 1.25f, white);
+    canvas->drawWideLine(cx - 8, menuFooterY, cx - 1, menuFooterY + 7, 1.25f, white);
+}
+
 void drawMenu() {
     switch (screen) {
         case Screen::Setup:
-            small("SETUP", cx, 30, teal);
-            button("Bluetooth", cx, 66, 160, 32);
-            button(simulated ? "Simulated data  ON" : "Simulated data  OFF", cx, 109, 188, 34,
-                   simulated ? amber : white);
-            button("Range window", cx, 152, 174, 34);
-            button("Done", cx, 197, 96, 28);
-            break;
+        case Screen::GaugePages: drawScrollMenu(); break;
         case Screen::Bluetooth:
             small("BLUETOOTH", cx, 29, teal);
             small(adapterLabel(), cx, 50, white);
@@ -524,6 +715,19 @@ void drawMenu() {
             button("Done", cx, 192, 92, 29);
             break;
         }
+        case Screen::ConsumptionWindow: {
+            small("CONS WINDOW", cx, 37, teal);
+            char label[4];
+            snprintf(label, sizeof(label), "%d", consumptionSeconds);
+            textAt(label, cx, 81, valueFont, white);
+            small("seconds", cx, 111);
+            button("-5", 52, 150, 41, 34);
+            button("-1", 97, 150, 41, 34);
+            button("+1", 143, 150, 41, 34);
+            button("+5", 188, 150, 41, 34);
+            button("Done", cx, 197, 92, 29);
+            break;
+        }
         case Screen::Passkey: {
             small("BLE PASSCODE", cx, 23, teal);
             char masked[12]{};
@@ -542,6 +746,13 @@ void drawMenu() {
             button("Forget", cx, 126, 124, 34, amber);
             button("Cancel", cx, 175, 120, 32);
             break;
+        case Screen::ResetDrive:
+            small("RESET DRIVE DATA?", cx, 44, teal);
+            small(resetDriveFailed ? "Couldn't save the reset" : "Clear consumption history?",
+                  cx, 80, resetDriveFailed ? amber : white);
+            button(resetDriveFailed ? "Retry" : "Reset", cx, 126, 124, 34, amber);
+            button("Cancel", cx, 175, 120, 32);
+            break;
         default: break;
     }
 }
@@ -557,7 +768,7 @@ void redraw() {
         slide = {};
     }
     display.startWrite();
-    if (screen != Screen::Gauge || newFace) display.fillScreen(background);
+    if (newFace || (screen != Screen::Gauge && !isScrollMenu())) display.fillScreen(background);
     if (screen == Screen::Gauge) {
         if (slide.direction && !newFace) drawSlide(now);
         else drawGauge(newFace);
@@ -572,6 +783,11 @@ void redraw() {
 
 void open(Screen next) {
     if (next != Screen::Gauge) slide = {};
+    if (screen == Screen::Gauge && next == Screen::Setup) {
+        setupScroll = 0;
+        showSoh = false;
+    }
+    if (next == Screen::ResetDrive) resetDriveFailed = false;
     screen = next;
     dirty = true;
 }
@@ -581,6 +797,7 @@ void toggleSimulation() {
     simulated = !simulated;
     if (!simulated) paused = false;
     previousMotion = {};
+    rollingConsumption.reset();
     demoStart = millis();
     wican.simulate(simulated);
     linkView = wican.view();
@@ -632,14 +849,86 @@ void handlePasskey(const TouchEvent& event) {
     }
 }
 
+void adjustBrightness(const TouchEvent& event) {
+    constexpr int swipeStep = 48;
+    const int delta = event.deltaY ? event.deltaY : event.kind == TouchEvent::Up ? -swipeStep : swipeStep;
+    const int next = std::clamp(int(brightness) - delta, minBrightness, maxBrightness);
+    if (next == brightness) return;
+    brightness = uint8_t(next);
+    display.setBrightness(brightness);
+    brightnessChanged = true;
+    brightnessChangedAt = millis();
+}
+
+void handleScrollMenu(const TouchEvent& event) {
+    if (event.kind == TouchEvent::Up || event.kind == TouchEvent::Down ||
+        event.kind == TouchEvent::VerticalDrag) {
+        int& offset = menuScroll();
+        int delta = event.deltaY;
+        if (!delta && event.kind == TouchEvent::Up) delta = -menuRowSpacing;
+        if (!delta && event.kind == TouchEvent::Down) delta = menuRowSpacing;
+        const int next = std::clamp(offset - delta, 0, menuMaxScroll(menuRowCount()));
+        if (next != offset) {
+            offset = next;
+            lastGaugeWarning = false;
+            dirty = true;
+        }
+        return;
+    }
+    if (event.kind != TouchEvent::Tap) return;
+    if (hit(event, cx, menuFooterY, menuFooterWidth, menuFooterHeight)) {
+        open(screen == Screen::Setup ? Screen::Gauge : Screen::Setup);
+        return;
+    }
+    if (event.y < menuListTop || event.y >= menuListBottom) return;
+
+    for (unsigned row = 0; row < menuRowCount(); ++row) {
+        if (!hit(event, cx, menuRowY(row) - menuScroll(), menuRowWidth, menuRowHeight)) continue;
+        if (screen == Screen::Setup) {
+            const auto& option = setupOptions[row];
+            if (option.action == SetupAction::Simulation) {
+                toggleSimulation();
+            } else if (option.action == SetupAction::ShowSoh) {
+                showSoh = !showSoh;
+                dirty = true;
+            } else {
+                if (option.target == Screen::GaugePages) {
+                    gaugePagesScroll = 0;
+                    lastGaugeWarning = false;
+                }
+                open(option.target);
+            }
+        } else {
+            const uint8_t updated = visibleGauges ^ (1u << row);
+            lastGaugeWarning = updated == 0;
+            if (updated) {
+                visibleGauges = updated;
+                if (!gaugeVisible(page)) page = nextVisibleGauge(pageCount - 1, 1);
+                if (hasStore) store.putUChar("gaugePagesV2", visibleGauges);
+            }
+            dirty = true;
+        }
+        return;
+    }
+}
+
 void handleTouch(const TouchEvent& event) {
     if (event.kind == TouchEvent::None) return;
     if (screen == Screen::Gauge) {
         if (event.kind == TouchEvent::Left) beginSlide(1);
         else if (event.kind == TouchEvent::Right) beginSlide(-1);
+        else if (event.kind == TouchEvent::Up || event.kind == TouchEvent::Down ||
+                 event.kind == TouchEvent::VerticalDrag) {
+            adjustBrightness(event);
+            return;
+        }
         else if (event.kind == TouchEvent::Hold && hit(event, cx, cy, 114, 110)) open(Screen::Setup);
         else return;
         dirty = true;
+        return;
+    }
+    if (isScrollMenu()) {
+        handleScrollMenu(event);
         return;
     }
     if (screen == Screen::Adapters && (event.kind == TouchEvent::Up || event.kind == TouchEvent::Down)) {
@@ -650,12 +939,6 @@ void handleTouch(const TouchEvent& event) {
     }
     if (event.kind != TouchEvent::Tap) return;
     switch (screen) {
-        case Screen::Setup:
-            if (hit(event, cx, 66, 160, 32)) open(Screen::Bluetooth);
-            else if (hit(event, cx, 109, 188, 34)) toggleSimulation();
-            else if (hit(event, cx, 152, 174, 34)) open(Screen::Window);
-            else if (hit(event, cx, 197, 96, 28)) open(Screen::Gauge);
-            break;
         case Screen::Bluetooth:
             if (hit(event, 73, 103, 82, 32)) startScan();
             else if (hit(event, 167, 103, 82, 32) && !simulated) {
@@ -688,6 +971,24 @@ void handleTouch(const TouchEvent& event) {
             }
             dirty = true;
             break;
+        case Screen::ConsumptionWindow: {
+            int change = 0;
+            if (hit(event, 52, 150, 41, 34)) change = -5;
+            else if (hit(event, 97, 150, 41, 34)) change = -1;
+            else if (hit(event, 143, 150, 41, 34)) change = 1;
+            else if (hit(event, 188, 150, 41, 34)) change = 5;
+            if (change) {
+                consumptionSeconds = std::clamp(consumptionSeconds + change,
+                    RollingConsumption::minSeconds, RollingConsumption::maxSeconds);
+                dirty = true;
+            } else if (hit(event, cx, 197, 92, 29)) {
+                if (hasStore && store.getUChar("consSecs", RollingConsumption::defaultSeconds) != consumptionSeconds) {
+                    store.putUChar("consSecs", consumptionSeconds);
+                }
+                open(Screen::Setup);
+            }
+            break;
+        }
         case Screen::Passkey: handlePasskey(event); break;
         case Screen::Forget:
             if (hit(event, cx, 126, 124, 34)) {
@@ -698,6 +999,15 @@ void handleTouch(const TouchEvent& event) {
                 open(Screen::Bluetooth);
             } else if (hit(event, cx, 175, 120, 32)) open(Screen::Bluetooth);
             break;
+        case Screen::ResetDrive:
+            if (hit(event, cx, 126, 124, 34)) {
+                if (resetDriveData()) open(Screen::Setup);
+                else {
+                    resetDriveFailed = true;
+                    dirty = true;
+                }
+            } else if (hit(event, cx, 175, 120, 32)) open(Screen::Setup);
+            break;
         default: break;
     }
 }
@@ -707,9 +1017,9 @@ void beginGauge() {
     Serial.begin(115200);
     display.init();
     display.setRotation(0);
-    display.setBrightness(160);
+    display.setBrightness(defaultBrightness);
     sprite.setColorDepth(16);
-    sprite.createSprite(valueWidth, valueHeight);
+    sprite.createSprite(menuWidth, valueHeight);
     if (smoothLabel.loadFont(&labelData)) labelFont = &smoothLabel;
     if (smoothValue.loadFont(&valueData)) valueFont = &smoothValue;
     if (smoothText.loadFont(&textData)) textFont = &smoothText;
@@ -720,6 +1030,19 @@ void beginGauge() {
     if (hasStore) {
         const unsigned saved = store.getUShort("window", 50);
         if (saved >= 10 && saved <= 200 && saved % 5 == 0) windowKm = saved;
+        const int savedSeconds = store.getUChar("consSecs", RollingConsumption::defaultSeconds);
+        if (savedSeconds >= RollingConsumption::minSeconds &&
+            savedSeconds <= RollingConsumption::maxSeconds) consumptionSeconds = savedSeconds;
+        const int savedBrightness = store.getUChar("brightness", defaultBrightness);
+        brightness = uint8_t(std::clamp(savedBrightness, minBrightness, maxBrightness));
+        display.setBrightness(brightness);
+        // Move the old temperature and voltage bits one place and enable the new pages.
+        const uint8_t oldPages = store.getUChar("gaugePages", 0x3f);
+        const uint8_t migratedPages = (oldPages & 0x0f) | ((oldPages & 0x30) << 1) |
+            (1u << energyPage) | (1u << currentPage);
+        const uint8_t savedPages = store.getUChar("gaugePagesV2", migratedPages);
+        if (savedPages) visibleGauges = savedPages;
+        if (!gaugeVisible(page)) page = nextVisibleGauge(pageCount - 1, 1);
         strlcpy(adapter, store.getString("adapter", "").c_str(), sizeof(adapter));
         restoreHistory();
     }
@@ -759,13 +1082,18 @@ void tickGauge() {
             dirty = true;
         }
     }
-    handleTouch(touch.read());
+    handleTouch(isScrollMenu() ? touch.read(14) : touch.read());
+    if (brightnessChanged && millis() - brightnessChangedAt >= 750) {
+        brightnessChanged = false;
+        if (hasStore) store.putUChar("brightness", brightness);
+    }
     if (!simulated && unsavedKm > 0 &&
         ((unsavedKm >= 1 && millis() - lastSave >= 15000) || millis() - lastSave >= 60000)) {
         saveHistory();
     }
     const uint32_t elapsed = millis() - lastDraw;
-    if (slide.direction ? (dirty || elapsed >= slideFrameInterval) :
+    const bool sliding = slide.direction;
+    if (sliding ? (dirty || elapsed >= slideFrameInterval) :
         (dirty || (simulated && screen == Screen::Gauge && elapsed >= 150))) redraw();
-    delay(slide.direction ? 2 : 8);
+    delay(sliding ? 2 : 8);
 }

@@ -195,8 +195,10 @@ bool decodeAutoPid(size_t length, VehicleSample& sample) {
         const float value = param["value"].as<float>();
         if (!std::isfinite(value)) continue;
         if (!strcmp(name, "SOC") && value >= 0 && value <= 100) sample.soc = value;
+        if (!strcmp(name, "SOH") && value >= 0 && value <= 105) sample.soh = value;
         if (!strcmp(name, "PACK_TEMP_C") && value >= -45 && value <= 90) sample.temperatureC = value;
         if (!strcmp(name, "REMAINING_KWH") && value >= 0 && value <= 60) sample.energyKWh = value;
+        if (!strcmp(name, "PACK_CAPACITY_KWH") && value > 0) sample.packCapacityKWh = value;
         if (!strcmp(name, "HV_V") && value >= 200 && value <= 500 && stamp >= volts.stamp) {
             volts = {value, stamp};
             sample.packVoltageV = value;
@@ -210,7 +212,10 @@ bool decodeAutoPid(size_t length, VehicleSample& sample) {
         if (now - stamp > 3000000) continue;
         if ((!strcmp(name, "SPEED_KMH") || !strcmp(name, "VehicleSpeed")) &&
             value >= 0 && value <= 230 && stamp >= speed.stamp) speed = {value, stamp};
-        if (!strcmp(name, "PACK_CURRENT_A") && fabsf(value) <= 550) amps = {value, stamp};
+        if (!strcmp(name, "PACK_CURRENT_A") && fabsf(value) <= 550 && stamp >= amps.stamp) {
+            amps = {value, stamp};
+            sample.packCurrentA = value;
+        }
     }
     if (speed.stamp && volts.stamp && now - volts.stamp <= 3000000 && amps.stamp) {
         const uint64_t oldest = std::min({speed.stamp, volts.stamp, amps.stamp});

@@ -7,9 +7,12 @@ constexpr unsigned MaxAdapters = 6;
 
 struct VehicleSample {
     float soc = NAN;
+    float soh = NAN;
     float temperatureC = NAN;
     float energyKWh = NAN;
+    float packCapacityKWh = NAN;
     float packVoltageV = NAN;
+    float packCurrentA = NAN;
     float speedKmh = NAN;
     float powerKw = NAN;
     uint64_t motionTimeUs = 0;

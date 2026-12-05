@@ -87,10 +87,13 @@ struct MotionSample {
     float powerKw = 0;
 };
 
+constexpr uint32_t maxMotionGapUs = 3000000;
+constexpr float minDrivingSpeedKmh = 1.0f;
+
 inline DriveHistory::Bin drivingInterval(const MotionSample& before, const MotionSample& after) {
     if (!before.timeUs || after.timeUs <= before.timeUs ||
-        after.timeUs - before.timeUs > 3000000 ||
-        before.speedKmh < 1 || after.speedKmh < 1) return {};
+        after.timeUs - before.timeUs > maxMotionGapUs ||
+        before.speedKmh < minDrivingSpeedKmh || after.speedKmh < minDrivingSpeedKmh) return {};
     const float hours = (after.timeUs - before.timeUs) / 3600000000.0f;
     return {(before.speedKmh + after.speedKmh) * 0.5f * hours,
             (before.powerKw + after.powerKw) * 0.5f * hours};
@@ -100,3 +103,51 @@ inline float recentConsumption(const DriveHistory::Bin& recent) {
     if (recent.km < 4.999f || recent.kWh <= 0) return NAN;
     return 100 * recent.kWh / recent.km;
 }
+
+class RollingConsumption {
+public:
+    static constexpr int defaultSeconds = 5;
+    static constexpr int minSeconds = 1;
+    static constexpr int maxSeconds = 60;
+
+    void reset() { count = 0; }
+
+    void add(const MotionSample& before, const MotionSample& after, DriveHistory::Bin driving) {
+        if (!before.timeUs || after.timeUs <= before.timeUs ||
+            after.timeUs - before.timeUs > maxMotionGapUs) {
+            reset();
+            return;
+        }
+        intervals[next] = {uint32_t(after.timeUs - before.timeUs), driving};
+        next = (next + 1) % capacity;
+        count = std::min(count + 1, capacity);
+    }
+
+    float average(int seconds) const {
+        if (seconds < minSeconds || seconds > maxSeconds) return NAN;
+
+        uint32_t remainingUs = uint32_t(seconds) * 1000000;
+        DriveHistory::Bin total;
+        for (unsigned offset = 0; offset < count && remainingUs; ++offset) {
+            const auto& interval = intervals[(next + capacity - 1 - offset) % capacity];
+            const uint32_t usedUs = std::min(remainingUs, interval.durationUs);
+            const float fraction = float(usedUs) / interval.durationUs;
+            total.km += interval.driving.km * fraction;
+            total.kWh += interval.driving.kWh * fraction;
+            remainingUs -= usedUs;
+        }
+        if (remainingUs || total.km <= 0) return NAN;
+        return 100 * total.kWh / total.km;
+    }
+
+private:
+    // Keep at least a minute of samples at the configured 1 Hz rate, with room for jitter.
+    static constexpr unsigned capacity = 128;
+    struct Interval {
+        uint32_t durationUs;
+        DriveHistory::Bin driving;
+    };
+    Interval intervals[capacity]{};
+    unsigned next = 0;
+    unsigned count = 0;
+};

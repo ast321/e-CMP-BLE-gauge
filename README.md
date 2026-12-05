@@ -1,6 +1,6 @@
 # e-CMP Gauge
 
-Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro**. The five swipeable pages show SOC, estimated range, battery temperature, recent consumption, and high-voltage battery voltage. The reference setup is a **50 kWh Peugeot e-2008** with **WiCAN Pro 6.0.0-beta.17**. Other e-CMP vehicles still need validation.
+Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro**. The default page order is **SOC**, **RANGE**, **CONS** (instant consumption), **AVG CONS** (distance-based average), **KWH** (remaining energy), **BATT TEMP**, **HV VOLT**, and **HV CURR**. The reference setup is a **50 kWh Peugeot e-2008** with **WiCAN Pro 6.0.0-beta.17**. Other e-CMP vehicles still need validation.
 
 ## Build and upload
 
@@ -20,10 +20,15 @@ If Arduino IDE still reports **Missing FQBN** with the core installed, close the
 ## Use on the bench or in the car
 
 - Swipe left or right to cycle through gauges. Hold the center of a gauge to open **Setup**.
-- In Setup, turn **Simulated data** on to see all five gauges update without a WiCAN connection. Every gauge shows **SIMULATED**. The display releases BLE while simulation runs and keeps real driving history intact. Turn the option off to return to live mode. Each power-up starts in live mode.
+- Scroll up or down in **Setup** to reach the range and consumption settings. Open **Gauge pages** and scroll the list to see all eight gauges. Tap a gauge to show or hide it. Changes are saved automatically, and at least one gauge stays visible. Use the back arrow to return. On startup, the display opens the first visible gauge in the default order.
+- Slide up on a gauge to brighten the display, or down to dim it. The backlight has a visible minimum, and the gauge saves the setting shortly after the adjustment.
+- In Setup, turn **Simulated data** on to see the visible gauges update without a WiCAN connection. Every gauge shows **SIMULATED**. The display releases BLE while simulation runs and keeps real driving history intact. Turn the option off to return to live mode. Each power-up starts in live mode.
 - The Bluetooth icon indicates a BLE connection. **Live** means the current page can show a valid reading. **No data** means a required reading is missing, invalid, or stale. **Needs more data** means a calculated gauge is waiting for enough valid driving history. A dash replaces any unavailable reading.
 - In **Setup → Bluetooth → Scan**, choose the adapter and enter its passcode when prompted. The display remembers the selection and bond. Use **Pause** to release BLE while the display stays powered. Use **Reconnect** to retry immediately after a failure.
-- In **Setup → Range window**, choose 10–200 km in 5 km steps and tap **Done** to save. The default is 50 km. A provisional estimate becomes available after 5 km of valid driving.
+- In **Setup → Range window**, choose 10–200 km in 5 km steps for **AVG CONS** and **RANGE**, then tap **Done** to save. The default is 50 km. A provisional estimate becomes available after 5 km of valid driving.
+- In **Setup → Consumption window**, choose 1–60 seconds for **CONS** and tap **Done** to save. The default is 5 seconds.
+- Scroll to **Battery SOH** in Setup and tap it to see the battery state of health. The button reads the WiCAN `SOH` percentage and shows **No data** if the reading is unavailable.
+- Scroll to **Reset drive data** in Setup and tap **Reset** to clear the saved driving history and current consumption window. The display starts collecting again as you drive.
 
 ## WiCAN setup and AutoPID signals
 
@@ -55,11 +60,14 @@ Use WiCAN's **Test** action for each added row and compare the readings with the
 - Keep the vehicle's own WiCAN profile. Verify its protocol, ECU addresses, PID requests, and decode expressions, then map its readings to the names and units the firmware expects. The reference JSON includes vehicle-specific requests and replaces the AutoPID tables when applied through Raw Config.
 - The firmware expects `SOC` (%), `HV_V` (V), `PACK_TEMP_C` (°C), `PACK_CURRENT_A` (A, discharge positive), `SPEED_KMH` or `VehicleSpeed` (km/h), and `REMAINING_KWH` (kWh) or `HV_KWH_R` with its unit set to Wh or kWh. The name mapping is fixed in the decoder. Select and configure the vehicle profile in WiCAN.
 - The decoder currently accepts 200–500 V and up to 60 kWh remaining. The voltage gauge uses a 300–450 V arc. Validate these limits and the temperature, range, and consumption scales against each supported pack variant.
+- **HV CURR** displays signed pack current on a −200 to +500 A arc. **KWH** uses a 0–50 kWh arc by default. If the vehicle's AutoPID profile publishes a valid `PACK_CAPACITY_KWH` value in kWh, that value sets the upper limit.
 
 ## Range and commissioning
 
 Range is remaining battery energy divided by recent net driving consumption. The display integrates speed and pack power while moving. Regeneration reduces the net energy used. Stopped intervals and telemetry gaps are skipped. The newest 200 km are retained in distance bins and the oldest bin of the selected window is prorated. History is saved periodically to alternating, checksummed flash records. An abrupt shutdown can discard the most recent unsaved samples.
 
+**CONS** divides net energy used by moving distance in the selected time window. It shows a dash below 1 km/h and waits for a full window of valid telemetry after startup or a telemetry gap. A negative reading indicates net regeneration.
+
 First try the BLE scan while parked at home. WiCAN may temporarily pause Wi-Fi and Home Assistant updates while the BLE connection is active, depending on its radio arbitration settings. Pause Bluetooth on the display or power it off and check that Home Assistant updates resume. Verify live logging and reconnection on a drive, then repeat the ignition-cycle check with normal WiCAN sleep restored. [WiCAN radio arbitration](https://docs.meatpi.com/wican-pro/connectivity/wifi/#wifi-and-bluetooth-radio-arbitration)
 
-The host-side test in `tests/drive_history.cpp` uses standard C++17 and checks startup, range arithmetic, regen, distance windows, and damaged checkpoints. The reference setup has displayed live AutoPID data over BLE. Drive history, the range estimate, and compatibility with other e-CMP variants still need on-road validation.
+The host-side test in `tests/drive_history.cpp` uses standard C++17 and checks startup, range arithmetic, regen, distance and time windows, and damaged checkpoints. The reference setup has displayed live AutoPID data over BLE. Drive history, the consumption and range estimates, and compatibility with other e-CMP variants still need on-road validation.
