@@ -106,7 +106,7 @@ inline float recentConsumption(const DriveHistory::Bin& recent) {
 
 class RollingConsumption {
 public:
-    static constexpr int defaultSeconds = 5;
+    static constexpr int defaultSeconds = 2;
     static constexpr int minSeconds = 1;
     static constexpr int maxSeconds = 60;
 

@@ -86,12 +86,12 @@ struct Gauge {
 constexpr Gauge gauges[] = {
     {"SOC", "%", teal, 0, 100, 1},
     {"RANGE", "km", blue, 0, 400, 0},
-    {"CONS", "kWh / 100 km", teal, 0, 40, 1},
+    {"CONS", "kWh / 100 km", teal, -50, 100, 1},
     {"AVG CONS", "kWh / 100 km", teal, 0, 40, 1},
     {"KWH", "kWh", teal, 0, 50, 1},
     {"BATT TEMP", "°C", amber, -30, 50, 0},
     {"HV VOLT", "V", blue, 300, 450, 0},
-    {"HV CURR", "A", blue, -200, 500, 0}
+    {"HV CURR", "A", blue, -100, 300, 0}
 };
 constexpr unsigned pageCount = sizeof(gauges) / sizeof(gauges[0]);
 constexpr unsigned rangePage = 1;
@@ -188,6 +188,13 @@ void small(const char* label, int x, int y, uint16_t color = muted) {
 void button(const char* label, int x, int y, int width, int height, uint16_t color = white) {
     canvas->fillSmoothRoundRect(x - width / 2, y - height / 2, width, height, 8, card);
     textAt(label, x, y, textFont, color, card, width - 12);
+}
+
+void backButton(int y, int width, int height) {
+    canvas->fillSmoothRoundRect(cx - width / 2, y - height / 2, width, height, 8, card);
+    canvas->drawWideLine(cx - 8, y, cx + 9, y, 1.25f, white);
+    canvas->drawWideLine(cx - 8, y, cx - 1, y - 7, 1.25f, white);
+    canvas->drawWideLine(cx - 8, y, cx - 1, y + 7, 1.25f, white);
 }
 
 bool hit(const TouchEvent& event, int x, int y, int width, int height) {
@@ -708,11 +715,7 @@ void drawScrollMenu() {
             display.clearClipRect();
         }
     }
-    canvas->fillSmoothRoundRect(cx - menuFooterWidth / 2, menuFooterY - menuFooterHeight / 2,
-                                menuFooterWidth, menuFooterHeight, 8, card);
-    canvas->drawWideLine(cx - 8, menuFooterY, cx + 9, menuFooterY, 1.25f, white);
-    canvas->drawWideLine(cx - 8, menuFooterY, cx - 1, menuFooterY - 7, 1.25f, white);
-    canvas->drawWideLine(cx - 8, menuFooterY, cx - 1, menuFooterY + 7, 1.25f, white);
+    backButton(menuFooterY, menuFooterWidth, menuFooterHeight);
 }
 
 void drawMenu() {
@@ -755,7 +758,7 @@ void drawMenu() {
             textAt(label, cx, 88, labelFont, white);
             button("- 5 km", 68, 139, 81, 37);
             button("+ 5 km", 172, 139, 81, 37);
-            button("Done", cx, 192, 92, 29);
+            backButton(192, 92, 29);
             break;
         }
         case Screen::ConsumptionWindow: {
@@ -768,7 +771,7 @@ void drawMenu() {
             button("-1", 97, 150, 41, 34);
             button("+1", 143, 150, 41, 34);
             button("+5", 188, 150, 41, 34);
-            button("Done", cx, 197, 92, 29);
+            backButton(197, 92, 29);
             break;
         }
         case Screen::Passkey: {
