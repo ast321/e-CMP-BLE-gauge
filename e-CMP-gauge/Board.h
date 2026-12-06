@@ -55,6 +55,8 @@ struct TouchEvent {
 
 class RoundTouch {
 public:
+    void setRotation(uint8_t quarterTurns) { rotation = quarterTurns; }
+
     void begin() {
         pinMode(resetPin, OUTPUT);
         digitalWrite(resetPin, LOW);
@@ -89,10 +91,12 @@ public:
         const uint8_t gesture = Wire.read();
         const uint8_t fingers = Wire.read() & 0x0F;
         const uint8_t xHigh = Wire.read();
-        const int x = ((xHigh & 0x0F) << 8) | Wire.read();
+        int x = ((xHigh & 0x0F) << 8) | Wire.read();
         const uint8_t yHigh = Wire.read();
-        const int y = ((yHigh & 0x0F) << 8) | Wire.read();
-        const bool contact = fingers && (xHigh >> 6) != 1 && x < 240 && y < 240;
+        int y = ((yHigh & 0x0F) << 8) | Wire.read();
+        const bool validPoint = x < screenSize && y < screenSize;
+        const bool contact = fingers && (xHigh >> 6) != 1 && validPoint;
+        if (validPoint) rotate(x, y, screenSize - 1);
 
         if (contact) {
             lastContact = now;
@@ -139,13 +143,10 @@ public:
         if (now - lastAction < 105) return {};
         const int eventX = hadContact ? startX : x;
         const int eventY = hadContact ? startY : y;
-        if (eventX >= 240 || eventY >= 240) return {};
+        if (!hadContact && !validPoint) return {};
         TouchEvent::Kind kind = TouchEvent::None;
         switch (gesture) {
-            case 1: kind = TouchEvent::Up; break;
-            case 2: kind = TouchEvent::Down; break;
-            case 3: kind = TouchEvent::Left; break;
-            case 4: kind = TouchEvent::Right; break;
+            case 1: case 2: case 3: case 4: kind = rotatedGesture(gesture); break;
             case 5: kind = TouchEvent::Tap; break;
             case 0x0C: kind = TouchEvent::Hold; break;
             default: if (hadContact) kind = TouchEvent::Tap; break;
@@ -155,11 +156,31 @@ public:
     }
 
 private:
+    static constexpr int screenSize = 240;
     static constexpr uint8_t address = 0x15;
     static constexpr int resetPin = 1;
     static constexpr int interruptPin = 0;
 
     static void IRAM_ATTR interrupt(void* self) { static_cast<RoundTouch*>(self)->pending = true; }
+
+    void rotate(int& x, int& y, int edge) const {
+        // Match LovyanGFX's raw-to-display transform. An edge of zero rotates a direction vector.
+        const int rawX = x;
+        switch (rotation) {
+            case 1: x = y; y = edge - rawX; break;
+            case 2: x = edge - x; y = edge - y; break;
+            case 3: x = edge - y; y = rawX; break;
+            default: break;
+        }
+    }
+
+    TouchEvent::Kind rotatedGesture(uint8_t gesture) const {
+        int dx = (gesture == 4) - (gesture == 3);
+        int dy = (gesture == 2) - (gesture == 1);
+        rotate(dx, dy, 0);
+        if (dx) return dx > 0 ? TouchEvent::Right : TouchEvent::Left;
+        return dy > 0 ? TouchEvent::Down : TouchEvent::Up;
+    }
 
     void writeRegister(uint8_t reg, uint8_t value) {
         Wire.beginTransmission(address);
@@ -169,6 +190,7 @@ private:
     }
 
     volatile bool pending = false;
+    uint8_t rotation = 0;
     bool tracking = false;
     bool consumed = false;
     bool verticalDrag = false;

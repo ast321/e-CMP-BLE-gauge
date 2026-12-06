@@ -29,6 +29,7 @@ constexpr uint8_t defaultBrightness = 160;
 uint8_t brightness = defaultBrightness;
 bool brightnessChanged = false;
 uint32_t brightnessChangedAt = 0;
+uint8_t screenRotation = 0;
 unsigned windowKm = 50;
 int consumptionSeconds = RollingConsumption::defaultSeconds;
 unsigned page = 0;
@@ -39,7 +40,7 @@ uint32_t lastTelemetry = 0;
 uint32_t lastSave = 0;
 float unsavedKm = 0;
 enum class Screen {
-    Gauge, Setup, GaugePages, Bluetooth, Adapters, Window, ConsumptionWindow, Passkey, Forget, ResetDrive
+    Gauge, Setup, GaugePages, Rotation, Bluetooth, Adapters, Window, ConsumptionWindow, Passkey, Forget, ResetDrive
 };
 Screen screen = Screen::Gauge;
 bool resetDriveFailed = false;
@@ -51,7 +52,7 @@ char digits[7]{};
 unsigned digitCount = 0;
 
 constexpr uint16_t background = 0x0842;
-constexpr uint16_t face = 0x10A4;
+constexpr uint16_t face = 0x0000;
 constexpr uint16_t card = 0x1927;
 constexpr uint16_t white = 0xF79F;
 constexpr uint16_t muted = 0x9D36;
@@ -120,6 +121,13 @@ constexpr int menuRowHeight = 36;
 constexpr int menuFooterY = 210;
 constexpr int menuFooterWidth = 88;
 constexpr int menuFooterHeight = 28;
+constexpr const char* rotationLabels[] = {"0°", "90°", "180°", "270°"};
+constexpr unsigned rotationCount = sizeof(rotationLabels) / sizeof(rotationLabels[0]);
+constexpr int rotationButtonX(unsigned index) { return 73 + 94 * int(index % 2); }
+constexpr int rotationButtonY(unsigned index) { return 81 + 57 * int(index / 2); }
+constexpr int rotationButtonWidth = 80;
+constexpr int rotationButtonHeight = 40;
+constexpr int rotationBackY = 194;
 
 struct GaugeFrame {
     unsigned page = 0;
@@ -320,10 +328,15 @@ struct GaugeArc {
     }
 };
 
+constexpr int gaugeArcOuterRadius = 118;
+constexpr int gaugeArcInnerRadius = gaugeArcOuterRadius - 10;
+constexpr int gaugeFaceRadius = gaugeArcInnerRadius - 3;
+
 void drawGaugeArc(float fraction, uint16_t accent) {
-    constexpr int inner = 99;
-    constexpr int outer = 109;
-    constexpr int bottom = 78;
+    constexpr int outer = gaugeArcOuterRadius;
+    constexpr int inner = gaugeArcInnerRadius;
+    // The ends of the 270-degree arc are on the lower diagonals.
+    constexpr int bottom = (outer * 181 + 255) / 256;
     // At these radii a linear blend in squared distance approximates a
     // one-pixel radial edge without a software square root for each pixel.
     constexpr int innerEdge = inner * inner - inner;
@@ -371,8 +384,9 @@ void drawGaugeArc(float fraction, uint16_t accent) {
     }
 }
 
-void drawDisc(int centerX, int centerY, int radius, uint16_t under, uint16_t color) {
-    lgfx::rgb565_t row[193];
+template <int radius>
+void drawDisc(int centerX, int centerY, uint16_t under, uint16_t color) {
+    lgfx::rgb565_t row[2 * radius + 1];
     for (int y = -radius; y <= radius; ++y) {
         const int right = sqrtf((radius + 0.5f) * (radius + 0.5f) - y * y);
         for (int x = -right; x <= right; ++x) {
@@ -386,14 +400,14 @@ void drawDisc(int centerX, int centerY, int radius, uint16_t under, uint16_t col
 
 void drawGaugeFace() {
     constexpr uint16_t outline = 0x2167;
-    drawDisc(cx, cy, 96, background, outline);
-    drawDisc(cx, cy, 94, outline, face);
+    drawDisc<gaugeFaceRadius>(cx, cy, background, outline);
+    drawDisc<gaugeFaceRadius - 2>(cx, cy, outline, face);
     for (int tick = 0; tick <= 12; ++tick) {
         const float angle = (135 + tick * 22.5f) * DEG_TO_RAD;
-        const int ax = lroundf(93 * cosf(angle));
-        const int ay = lroundf(93 * sinf(angle));
-        const int bx = lroundf(90 * cosf(angle));
-        const int by = lroundf(90 * sinf(angle));
+        const int ax = lroundf((gaugeFaceRadius - 3) * cosf(angle));
+        const int ay = lroundf((gaugeFaceRadius - 3) * sinf(angle));
+        const int bx = lroundf((gaugeFaceRadius - 6) * cosf(angle));
+        const int by = lroundf((gaugeFaceRadius - 6) * sinf(angle));
         display.drawLine(cx + ax, cy + ay, cx + bx, cy + by, uint16_t(0x4209));
     }
 }
@@ -403,7 +417,7 @@ void drawGaugeDots(unsigned selected, bool newFace = false) {
     static uint8_t drawnVisibility = 0;
     if (!newFace && drawnPage == selected && drawnVisibility == visibleGauges) return;
 
-    constexpr int y = 226;
+    constexpr int y = 229;
     constexpr int spacing = 11;
     constexpr int maxRadius = 3;
     constexpr int width = int(pageCount - 1) * spacing + 2 * maxRadius + 3;
@@ -604,6 +618,7 @@ constexpr SetupOption setupOptions[] = {
     {"Bluetooth", Screen::Bluetooth},
     {"Simulated data", Screen::Setup, SetupAction::Simulation},
     {"Gauge pages", Screen::GaugePages},
+    {"Rotation", Screen::Rotation},
     {"Range window", Screen::Window},
     {"Consumption window", Screen::ConsumptionWindow},
     {"Battery SOH", Screen::Setup, SetupAction::ShowSoh},
@@ -704,6 +719,14 @@ void drawMenu() {
     switch (screen) {
         case Screen::Setup:
         case Screen::GaugePages: drawScrollMenu(); break;
+        case Screen::Rotation:
+            small("ROTATION", cx, 30, teal);
+            for (unsigned index = 0; index < rotationCount; ++index) {
+                button(rotationLabels[index], rotationButtonX(index), rotationButtonY(index),
+                       rotationButtonWidth, rotationButtonHeight, index == screenRotation ? teal : white);
+            }
+            button("Back", cx, rotationBackY, 88, 30);
+            break;
         case Screen::Bluetooth:
             small("BLUETOOTH", cx, 29, teal);
             small(adapterLabel(), cx, 50, white);
@@ -809,6 +832,13 @@ void open(Screen next) {
     }
     if (next == Screen::ResetDrive) resetDriveFailed = false;
     screen = next;
+    dirty = true;
+}
+
+void applyScreenRotation(uint8_t quarterTurns) {
+    screenRotation = quarterTurns;
+    display.setRotation(quarterTurns);
+    touch.setRotation(quarterTurns);
     dirty = true;
 }
 
@@ -959,6 +989,19 @@ void handleTouch(const TouchEvent& event) {
     }
     if (event.kind != TouchEvent::Tap) return;
     switch (screen) {
+        case Screen::Rotation:
+            if (hit(event, cx, rotationBackY, 88, 30)) {
+                open(Screen::Setup);
+                break;
+            }
+            for (uint8_t index = 0; index < rotationCount; ++index) {
+                if (!hit(event, rotationButtonX(index), rotationButtonY(index),
+                         rotationButtonWidth, rotationButtonHeight) || index == screenRotation) continue;
+                applyScreenRotation(index);
+                if (hasStore) store.putUChar("rotation", index);
+                break;
+            }
+            break;
         case Screen::Bluetooth:
             if (hit(event, 73, 103, 82, 32)) startScan();
             else if (hit(event, 167, 103, 82, 32) && !simulated) {
@@ -1036,7 +1079,6 @@ void handleTouch(const TouchEvent& event) {
 void beginGauge() {
     Serial.begin(115200);
     display.init();
-    display.setRotation(0);
     display.setBrightness(defaultBrightness);
     sprite.setColorDepth(16);
     sprite.createSprite(menuWidth, valueHeight);
@@ -1056,6 +1098,8 @@ void beginGauge() {
         const int savedBrightness = store.getUChar("brightness", defaultBrightness);
         brightness = uint8_t(std::clamp(savedBrightness, minBrightness, maxBrightness));
         display.setBrightness(brightness);
+        const uint8_t savedRotation = store.getUChar("rotation", 0);
+        if (savedRotation < rotationCount) screenRotation = savedRotation;
         // Move the old temperature and voltage bits one place and enable the new pages.
         const uint8_t oldPages = store.getUChar("gaugePages", 0x3f);
         const uint8_t migratedPages = (oldPages & 0x0f) | ((oldPages & 0x30) << 1) |
@@ -1066,6 +1110,7 @@ void beginGauge() {
         strlcpy(adapter, store.getString("adapter", "").c_str(), sizeof(adapter));
         restoreHistory();
     }
+    applyScreenRotation(screenRotation);
     bleReady = wican.begin(adapter);
     if (!bleReady) linkView.state = LinkState::Unavailable;
     redraw();
