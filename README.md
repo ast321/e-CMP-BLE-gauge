@@ -20,7 +20,7 @@ If Arduino IDE still reports **Missing FQBN** with the core installed, close the
 ## Use on the bench or in the car
 
 - Swipe left or right to cycle through gauges. Hold the center of a gauge to open **Setup**.
-- Scroll up or down in **Setup** to reach the range and consumption settings. Open **Gauge pages** and scroll the list to see all eight gauges. Tap a gauge to show or hide it. Changes are saved automatically, and at least one gauge stays visible. Use the back arrow to return. On startup, the display opens the first visible gauge in the default order.
+- Scroll up or down in **Setup** to reach the range and consumption settings. In **Gauge pages**, tap a checkbox to show or hide a gauge. Hold the two-line handle on the left, then drag the row up or down to reorder it. Hold the row near the top or bottom of the list to scroll while dragging. Order and visibility save automatically, and at least one gauge stays visible. **Restore defaults** at the bottom of the list restores the original order and enables all gauges. On startup, the display opens the first visible gauge in the saved order.
 - Slide up on a gauge to brighten the display, or down to dim it. The backlight has a visible minimum, and the gauge saves the setting shortly after the adjustment.
 - In **Setup → Rotation**, choose **0°**, **90°**, **180°**, or **270°**. The display and touch controls rotate immediately, and the selection is saved.
 - In Setup, turn **Simulated data** on to see the visible gauges update without a WiCAN connection. Every gauge shows **SIMULATED**. The display releases BLE while simulation runs and keeps real driving history intact. Turn the option off to return to live mode. Each power-up starts in live mode.

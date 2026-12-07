@@ -46,7 +46,7 @@ private:
 };
 
 struct TouchEvent {
-    enum Kind { None, Tap, Hold, Left, Right, Up, Down, VerticalDrag };
+    enum Kind { None, Tap, Hold, Left, Right, Up, Down, VerticalDrag, HoldDrag, HoldRelease };
     Kind kind = None;
     int x = 0;
     int y = 0;
@@ -71,7 +71,7 @@ public:
         attachInterruptArg(interruptPin, interrupt, this, FALLING);
     }
 
-    TouchEvent read(int verticalThreshold = 38) {
+    TouchEvent read(int verticalThreshold = 38, bool trackHold = false) {
         const uint32_t now = millis();
         if (!pending && (!tracking || now - lastRead < 24)) return {};
         pending = false;
@@ -83,6 +83,11 @@ public:
         if (!ok) {
             if (tracking && now - lastContact > 120) {
                 tracking = false;
+                if (heldDrag) {
+                    heldDrag = false;
+                    lastAction = now;
+                    return {TouchEvent::HoldRelease};
+                }
                 if (!consumed) return {TouchEvent::Tap, startX, startY};
             }
             return {};
@@ -104,9 +109,15 @@ public:
                 tracking = true;
                 consumed = false;
                 verticalDrag = false;
+                heldDrag = false;
                 started = now;
                 startX = x;
                 startY = y;
+            }
+            if (heldDrag) {
+                if (y == lastY) return {};
+                lastY = y;
+                return {TouchEvent::HoldDrag, x, y};
             }
             if (verticalDrag) {
                 const int deltaY = y - lastY;
@@ -129,6 +140,8 @@ public:
             }
             if ((gesture == 0x0C || now - started >= 650) && abs(dx) < 18 && abs(dy) < 18) {
                 consumed = true;
+                heldDrag = trackHold;
+                lastY = y;
                 return {TouchEvent::Hold, startX, startY};
             }
             return {};
@@ -138,6 +151,10 @@ public:
         tracking = false;
         if (hadContact && consumed) {
             lastAction = now;
+            if (heldDrag) {
+                heldDrag = false;
+                return {TouchEvent::HoldRelease};
+            }
             return {};
         }
         if (now - lastAction < 105) return {};
@@ -148,7 +165,7 @@ public:
         switch (gesture) {
             case 1: case 2: case 3: case 4: kind = rotatedGesture(gesture); break;
             case 5: kind = TouchEvent::Tap; break;
-            case 0x0C: kind = TouchEvent::Hold; break;
+            case 0x0C: if (!trackHold) kind = TouchEvent::Hold; break;
             default: if (hadContact) kind = TouchEvent::Tap; break;
         }
         if (kind != TouchEvent::None) lastAction = now;
@@ -194,6 +211,7 @@ private:
     bool tracking = false;
     bool consumed = false;
     bool verticalDrag = false;
+    bool heldDrag = false;
     uint32_t started = 0;
     uint32_t lastRead = 0;
     uint32_t lastContact = 0;

@@ -4,6 +4,7 @@
 #include "Wican.h"
 
 #include <Preferences.h>
+#include <array>
 #include <cstring>
 
 namespace {
@@ -100,15 +101,55 @@ constexpr unsigned averageConsumptionPage = 3;
 constexpr unsigned energyPage = 4;
 constexpr unsigned currentPage = 7;
 constexpr uint8_t allGaugePages = (1u << pageCount) - 1;
-uint8_t visibleGauges = allGaugePages;
+struct PageSettings {
+    uint8_t visible = allGaugePages;
+    std::array<uint8_t, pageCount> order{};
 
-bool gaugeVisible(unsigned index) { return visibleGauges & (1u << index); }
+    PageSettings() {
+        for (unsigned i = 0; i < order.size(); ++i) order[i] = i;
+    }
+
+    bool valid() const {
+        if (!visible || (visible & ~allGaugePages)) return false;
+        unsigned seen = 0;
+        for (auto index : order) {
+            if (index >= pageCount || (seen & (1u << index))) return false;
+            seen |= 1u << index;
+        }
+        return true;
+    }
+};
+PageSettings gaugePages;
+
+struct PageDrag {
+    unsigned from = pageCount;
+    unsigned to = pageCount;
+    int fingerY = 0;
+    int grabOffset = 0;
+    uint32_t lastScroll = 0;
+    bool moved = false;
+
+    bool active() const { return from < pageCount; }
+};
+PageDrag pageDrag;
+
+bool gaugeVisible(unsigned index) { return gaugePages.visible & (1u << index); }
+
+unsigned firstVisibleGauge() {
+    for (auto index : gaugePages.order) {
+        if (gaugeVisible(index)) return index;
+    }
+    return 0;
+}
 
 unsigned nextVisibleGauge(unsigned current, int direction) {
+    const auto& order = gaugePages.order;
+    unsigned position = std::find(order.begin(), order.end(), current) - order.begin();
+    if (position == pageCount) return firstVisibleGauge();
     do {
-        current = (int(current) + direction + int(pageCount)) % int(pageCount);
-    } while (!gaugeVisible(current));
-    return current;
+        position = (int(position) + direction + int(pageCount)) % int(pageCount);
+    } while (!gaugeVisible(order[position]));
+    return order[position];
 }
 
 constexpr int menuListTop = 50;
@@ -118,6 +159,9 @@ constexpr int menuRowSpacing = 52;
 constexpr int menuRowY(unsigned row) { return menuListTop + 23 + menuRowSpacing * int(row); }
 constexpr int menuRowWidth = 184;
 constexpr int menuRowHeight = 36;
+constexpr int gaugeHandleOffset = 65;
+constexpr int gaugeHandleWidth = 42;
+constexpr int gaugeCheckOffset = 65;
 constexpr int menuFooterY = 210;
 constexpr int menuFooterWidth = 88;
 constexpr int menuFooterHeight = 28;
@@ -422,7 +466,7 @@ void drawGaugeFace() {
 void drawGaugeDots(unsigned selected, bool newFace = false) {
     static unsigned drawnPage = pageCount;
     static uint8_t drawnVisibility = 0;
-    if (!newFace && drawnPage == selected && drawnVisibility == visibleGauges) return;
+    if (!newFace && drawnPage == selected && drawnVisibility == gaugePages.visible) return;
 
     constexpr int y = 229;
     constexpr int spacing = 11;
@@ -433,9 +477,9 @@ void drawGaugeDots(unsigned selected, bool newFace = false) {
     std::fill_n(pixels, width * height, lgfx::rgb565_t(background));
 
     unsigned visibleCount = 0;
-    for (unsigned i = 0; i < pageCount; ++i) visibleCount += gaugeVisible(i);
+    for (auto i : gaugePages.order) visibleCount += gaugeVisible(i);
     unsigned position = 0;
-    for (unsigned i = 0; i < pageCount; ++i) {
+    for (auto i : gaugePages.order) {
         if (!gaugeVisible(i)) continue;
         const bool active = i == selected;
         const int x = width / 2 + int(position++) * spacing - int(visibleCount - 1) * spacing / 2;
@@ -451,7 +495,7 @@ void drawGaugeDots(unsigned selected, bool newFace = false) {
     // Send the completed strip together so a dot is never cleared in a separate write.
     display.pushImage(cx - width / 2, y - maxRadius, width, height, pixels);
     drawnPage = selected;
-    drawnVisibility = visibleGauges;
+    drawnVisibility = gaugePages.visible;
 }
 
 GaugeFrame gaugeFrame(unsigned index) {
@@ -641,11 +685,36 @@ int& menuScroll() {
 }
 
 unsigned menuRowCount() {
-    return screen == Screen::Setup ? sizeof(setupOptions) / sizeof(setupOptions[0]) : pageCount;
+    return screen == Screen::Setup ? sizeof(setupOptions) / sizeof(setupOptions[0]) : pageCount + 1;
 }
 
 int menuMaxScroll(unsigned rows) {
     return menuRowY(rows - 1) + menuRowHeight / 2 + 5 - menuListBottom;
+}
+
+unsigned previewGaugeOrder(unsigned row) {
+    if (row == pageDrag.to) return gaugePages.order[pageDrag.from];
+    if (pageDrag.from <= row && row < pageDrag.to) ++row;
+    else if (pageDrag.to < row && row <= pageDrag.from) --row;
+    return gaugePages.order[row];
+}
+
+void drawGaugePageRow(unsigned index, int x, int y, bool dragging = false) {
+    const uint16_t surface = dragging ? 0x214A : card;
+    const bool visible = gaugeVisible(index);
+    canvas->fillSmoothRoundRect(x - menuRowWidth / 2, y - menuRowHeight / 2,
+                                menuRowWidth, menuRowHeight, 8, surface);
+    const int handle = x - gaugeHandleOffset;
+    canvas->fillRoundRect(handle - 9, y - 5, 19, 3, 1, dragging ? teal : muted);
+    canvas->fillRoundRect(handle - 9, y + 3, 19, 3, 1, dragging ? teal : muted);
+    textAt(gauges[index].label, x, y, textFont, white, surface, 100);
+
+    const int checkX = x + gaugeCheckOffset;
+    canvas->drawRoundRect(checkX - 9, y - 9, 19, 19, 3, visible ? teal : muted);
+    if (visible) {
+        canvas->drawWideLine(checkX - 5, y, checkX - 1, y + 4, 1.15f, teal);
+        canvas->drawWideLine(checkX - 1, y + 4, checkX + 6, y - 4, 1.15f, teal);
+    }
 }
 
 void drawMenuRow(unsigned row, int x, int y) {
@@ -668,11 +737,10 @@ void drawMenuRow(unsigned row, int x, int y) {
         } else {
             button(option.label, x, y, menuRowWidth, menuRowHeight);
         }
-    } else {
-        const bool visible = gaugeVisible(row);
-        char label[32];
-        snprintf(label, sizeof(label), "%s   %s", gauges[row].label, visible ? "ON" : "OFF");
-        button(label, x, y, menuRowWidth, menuRowHeight, visible ? teal : muted);
+    } else if (row == pageCount) {
+        button("Restore defaults", x, y, menuRowWidth, menuRowHeight);
+    } else if (row != pageDrag.to) {
+        drawGaugePageRow(previewGaugeOrder(row), x, y);
     }
 }
 
@@ -703,6 +771,13 @@ void drawScrollMenu() {
             const int center = menuRowY(row) - offset;
             if (center + menuRowHeight / 2 <= top || center - menuRowHeight / 2 >= top + height) continue;
             drawMenuRow(row, x + menuWidth / 2, y + center - top);
+        }
+        if (screen == Screen::GaugePages && pageDrag.active()) {
+            const int center = std::clamp(pageDrag.fingerY - pageDrag.grabOffset,
+                                          menuListTop, menuListBottom - 1);
+            if (center + menuRowHeight / 2 > top && center - menuRowHeight / 2 < top + height) {
+                drawGaugePageRow(gaugePages.order[pageDrag.from], x + menuWidth / 2, y + center - top, true);
+            }
         }
         canvas->fillRoundRect(x + scrollbarX - left, y + menuListTop - top, 3, menuListHeight, 1, card);
         canvas->fillRoundRect(x + scrollbarX - left, y + thumbY - top, 3, thumbHeight, 1, muted);
@@ -829,6 +904,7 @@ void redraw() {
 
 void open(Screen next) {
     if (next != Screen::Gauge) slide = {};
+    if (screen == Screen::GaugePages && next != screen) pageDrag = {};
     if (screen == Screen::Gauge && next == Screen::Setup) {
         setupScroll = 0;
         showSoh = false;
@@ -913,7 +989,52 @@ void adjustBrightness(const TouchEvent& event) {
     brightnessChangedAt = millis();
 }
 
+void savePageSettings() {
+    if (hasStore) store.putBytes("pageLayout", &gaugePages, sizeof(gaugePages));
+}
+
+void updatePageDropTarget() {
+    const int center = pageDrag.fingerY - pageDrag.grabOffset + gaugePagesScroll;
+    const int row = (center - menuRowY(0) + menuRowSpacing / 2) / menuRowSpacing;
+    pageDrag.to = std::clamp(row, 0, int(pageCount) - 1);
+    dirty = true;
+}
+
+void autoScrollPageDrag() {
+    if (!pageDrag.moved) return;
+    const uint32_t now = millis();
+    if (now - pageDrag.lastScroll < 40) return;
+    pageDrag.lastScroll = now;
+    constexpr int edge = 18;
+    constexpr int step = 6;
+    int delta = 0;
+    if (pageDrag.fingerY < menuListTop + edge) delta = -step;
+    else if (pageDrag.fingerY >= menuListBottom - edge) delta = step;
+    const int next = std::clamp(gaugePagesScroll + delta, 0, menuMaxScroll(menuRowCount()));
+    if (next == gaugePagesScroll) return;
+    gaugePagesScroll = next;
+    updatePageDropTarget();
+}
+
 void handleScrollMenu(const TouchEvent& event) {
+    if (pageDrag.active()) {
+        if (event.kind == TouchEvent::HoldDrag) {
+            pageDrag.fingerY = event.y;
+            pageDrag.moved = true;
+            updatePageDropTarget();
+        } else if (event.kind == TouchEvent::HoldRelease) {
+            if (pageDrag.from != pageDrag.to) {
+                auto order = gaugePages.order;
+                for (unsigned row = 0; row < pageCount; ++row) order[row] = previewGaugeOrder(row);
+                gaugePages.order = order;
+                savePageSettings();
+            }
+            pageDrag = {};
+            dirty = true;
+        }
+        return;
+    }
+
     if (event.kind == TouchEvent::Up || event.kind == TouchEvent::Down ||
         event.kind == TouchEvent::VerticalDrag) {
         int& offset = menuScroll();
@@ -928,15 +1049,18 @@ void handleScrollMenu(const TouchEvent& event) {
         }
         return;
     }
-    if (event.kind != TouchEvent::Tap) return;
-    if (hit(event, cx, menuFooterY, menuFooterWidth, menuFooterHeight)) {
+    const bool tap = event.kind == TouchEvent::Tap;
+    const bool grab = screen == Screen::GaugePages && event.kind == TouchEvent::Hold;
+    if (!tap && !grab) return;
+    if (tap && hit(event, cx, menuFooterY, menuFooterWidth, menuFooterHeight)) {
         open(screen == Screen::Setup ? Screen::Gauge : Screen::Setup);
         return;
     }
     if (event.y < menuListTop || event.y >= menuListBottom) return;
 
     for (unsigned row = 0; row < menuRowCount(); ++row) {
-        if (!hit(event, cx, menuRowY(row) - menuScroll(), menuRowWidth, menuRowHeight)) continue;
+        const int center = menuRowY(row) - menuScroll();
+        if (!hit(event, cx, center, menuRowWidth, menuRowHeight)) continue;
         if (screen == Screen::Setup) {
             const auto& option = setupOptions[row];
             if (option.action == SetupAction::Simulation) {
@@ -951,13 +1075,31 @@ void handleScrollMenu(const TouchEvent& event) {
                 }
                 open(option.target);
             }
-        } else {
-            const uint8_t updated = visibleGauges ^ (1u << row);
+        } else if (row == pageCount) {
+            if (tap) {
+                const PageSettings defaults;
+                if (gaugePages.visible != defaults.visible || gaugePages.order != defaults.order) {
+                    gaugePages = defaults;
+                    savePageSettings();
+                }
+                page = firstVisibleGauge();
+                gaugePagesScroll = 0;
+                lastGaugeWarning = false;
+                dirty = true;
+            }
+        } else if (hit(event, cx - gaugeHandleOffset, center, gaugeHandleWidth, menuRowHeight)) {
+            if (grab) {
+                pageDrag = {row, row, event.y, event.y - center, millis()};
+                lastGaugeWarning = false;
+                dirty = true;
+            }
+        } else if (tap) {
+            const uint8_t updated = gaugePages.visible ^ (1u << gaugePages.order[row]);
             lastGaugeWarning = updated == 0;
             if (updated) {
-                visibleGauges = updated;
-                if (!gaugeVisible(page)) page = nextVisibleGauge(pageCount - 1, 1);
-                if (hasStore) store.putUChar("gaugePagesV2", visibleGauges);
+                gaugePages.visible = updated;
+                if (!gaugeVisible(page)) page = firstVisibleGauge();
+                savePageSettings();
             }
             dirty = true;
         }
@@ -1108,11 +1250,15 @@ void beginGauge() {
         const uint8_t migratedPages = (oldPages & 0x0f) | ((oldPages & 0x30) << 1) |
             (1u << energyPage) | (1u << currentPage);
         const uint8_t savedPages = store.getUChar("gaugePagesV2", migratedPages);
-        if (savedPages) visibleGauges = savedPages;
-        if (!gaugeVisible(page)) page = nextVisibleGauge(pageCount - 1, 1);
+        if (savedPages) gaugePages.visible = savedPages;
+        PageSettings savedLayout;
+        if (store.getBytesLength("pageLayout") == sizeof(savedLayout) &&
+            store.getBytes("pageLayout", &savedLayout, sizeof(savedLayout)) == sizeof(savedLayout) &&
+            savedLayout.valid()) gaugePages = savedLayout;
         strlcpy(adapter, store.getString("adapter", "").c_str(), sizeof(adapter));
         restoreHistory();
     }
+    page = firstVisibleGauge();
     applyScreenRotation(screenRotation);
     bleReady = wican.begin(adapter);
     if (!bleReady) linkView.state = LinkState::Unavailable;
@@ -1150,7 +1296,8 @@ void tickGauge() {
             dirty = true;
         }
     }
-    handleTouch(isScrollMenu() ? touch.read(14) : touch.read());
+    handleTouch(isScrollMenu() ? touch.read(14, screen == Screen::GaugePages) : touch.read());
+    autoScrollPageDrag();
     if (brightnessChanged && millis() - brightnessChangedAt >= 750) {
         brightnessChanged = false;
         if (hasStore) store.putUChar("brightness", brightness);
