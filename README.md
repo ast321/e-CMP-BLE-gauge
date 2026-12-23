@@ -1,8 +1,12 @@
 # e-CMP Gauge
 
-Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro**. The default page order is **SOC**, **RANGE**, **CONS** (instant consumption), **AVG CONS** (distance-based average), **KWH** (remaining energy), **BATT TEMP**, **HV VOLT**, and **HV CURR**. The reference setup is a **50 kWh Peugeot e-2008** with **WiCAN Pro 6.0.0-beta.17**. Other e-CMP vehicles still need validation.
+Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro** OBD2 adapter. [WiCAN Pro product page](https://www.meatpi.com/products/wican-pro/)
 
-Most installations need an **OBD2 extension cable** to give the WiCAN Pro enough clearance around the vehicle’s diagnostic port. [WiCAN Pro product page](https://www.meatpi.com/products/wican-pro/)
+This project relies on WiCAN Pro Autopid functionality so it will not work with generic OBD2 adapter. Gauge doesn't have direct access to car OBD2 bus, that's handled by WiCAN adapter. WiCAN can transfer values read by Autopid to Home Assistant, MQTT server etc. And in this case over BLE to the gauge.
+
+Tested with **WiCAN Pro 6.0.0-beta.17** firmware and **2023 pre-facelift Peugeot e-2008**. The provided WiCAN json file should also work for e-208, Corsa-e and Mokka-e. Other models may need different configuration to WiCAN.
+
+Most installations need also an **OBD2 extension cable** to give the WiCAN Pro enough clearance around the vehicle’s diagnostic port. 
 
 ## Gauge views
 
