@@ -1,0 +1,115 @@
+name: Firmware release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      archive: ${{ steps.package.outputs.archive }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.4.1'
+      - name: Compile ESP32-C3 firmware
+        run: arduino-cli compile --profile release --build-path .build/arduino e-CMP-gauge
+      - name: Package firmware and installer
+        id: package
+        run: |
+          version=preview
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$GITHUB_REF_NAME"
+          fi
+          python3 tools/package_firmware.py "$version" \
+            .build/arduino/e-CMP-gauge.ino.merged.bin .build/arduino/e-CMP-gauge.ino.bin
+          printf 'version=%s\narchive=e-CMP-gauge-%s-firmware.zip\n' "$version" "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: .build/release/${{ steps.package.outputs.version }}/${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$ARCHIVE" --clobber
+          else
+            flags=()
+            if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+            instructions="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$VERSION#install-or-update-over-usb"
+            gh release create "$VERSION" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "e-CMP Gauge $VERSION" --generate-notes "${flags[@]}" \
+              --notes "For ESP32-2424S012C-Y(B). Download the firmware ZIP and follow the [USB installer instructions]($instructions). Use Install for a new display or Update to retain gauge settings and drive history."
+          fi
+      - name: Prepare the browser installer from the release ZIP
+        if: vars.PUBLISH_INSTALLER == 'true' && github.event.repository.private == false && !contains(needs.build.outputs.version, '-')
+        env:
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: python3 -m zipfile -e "$ARCHIVE" site
+      - uses: actions/upload-pages-artifact@v3
+        if: vars.PUBLISH_INSTALLER == 'true' && github.event.repository.private == false && !contains(needs.build.outputs.version, '-')
+        with:
+          path: site
+
+  deploy:
+    if: vars.PUBLISH_INSTALLER == 'true' && github.event.repository.private == false && !contains(needs.build.outputs.version, '-')
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Verify that this is the latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [[ "$latest" == "$GITHUB_REF_NAME" ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Keeping the browser installer on $latest."
+          fi
+      - uses: actions/deploy-pages@v4
+        if: steps.latest.outputs.deploy == 'true'
+        id: pages

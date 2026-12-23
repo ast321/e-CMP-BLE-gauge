@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>e-CMP Gauge Firmware</title>
+  <script defer src="./installer.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #10191e;
+      color: #eef5f6;
+      font: 1rem/1.6 system-ui, sans-serif;
+    }
+    main { max-width: 46rem; margin: auto; padding: 3rem 1.25rem; }
+    header { display: flex; align-items: center; gap: 1.5rem; margin-bottom: 2rem; }
+    header img { width: clamp(4.5rem, 19vw, 8rem); height: auto; }
+    h1 { margin: 0 0 .4rem; font-size: clamp(1.7rem, 5vw, 2.5rem); line-height: 1.15; }
+    p { margin: .5rem 0 0; color: #c3d0d5; }
+    .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+    section { background: #18262d; border: 1px solid #344650; border-radius: .85rem; padding: 1.25rem; }
+    h2 { font-size: 1.2rem; margin: 0; }
+    button {
+      margin-top: 1.1rem;
+      min-height: 2.75rem;
+      padding: .5rem 1.15rem;
+      border: 1px solid #79e7d4;
+      border-radius: .5rem;
+      background: #79e7d4;
+      color: #10251f;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .55; cursor: default; }
+    button:focus-visible, a:focus-visible { outline: 2px solid #f4cb82; outline-offset: 4px; }
+    a { color: #a4eadf; }
+    #status { margin-top: 1.2rem; }
+    progress { width: 100%; accent-color: #79e7d4; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="./images/gauge-soc.png" width="640" height="640" alt="">
+      <div>
+        <h1>e-CMP Gauge Firmware</h1>
+        <p>Connect the ESP32-2424S012C-Y(B) display with a USB data cable. Open this page in desktop Chrome or Edge.</p>
+      </div>
+    </header>
+    <div class="choices">
+      <section>
+        <h2>First-time setup</h2>
+        <p>Use this for a new display or to start over. Installing clears gauge settings, Bluetooth pairing, and drive history.</p>
+        <button id="install" type="button" disabled>Install</button>
+      </section>
+      <section>
+        <h2>Existing gauge</h2>
+        <p>Update a display already running e-CMP Gauge with the standard flash layout. Saved settings and drive history are preserved.</p>
+        <button id="update" type="button" disabled>Update</button>
+      </section>
+    </div>
+    <p id="status" role="status">For local installation, serve the extracted firmware ZIP or the generated preview over HTTP, then open <a href="http://127.0.0.1:8000/">the local installer</a>. <a href="https://github.com/ast321/e-CMP-BLE-gauge#install-or-update-over-usb">Local setup instructions</a></p>
+    <progress id="progress" max="100" aria-label="Firmware upload progress" hidden></progress>
+    <noscript><p>Enable JavaScript to use the USB installer.</p></noscript>
+    <p>If the display fails to connect, hold <strong>BOOT</strong>, briefly press <strong>RST</strong>, then release <strong>BOOT</strong> and try again.</p>
+    <p><a href="https://github.com/ast321/e-CMP-BLE-gauge">Project documentation</a></p>
+  </main>
+</body>
+</html>

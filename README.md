@@ -2,7 +2,73 @@
 
 Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro**. The default page order is **SOC**, **RANGE**, **CONS** (instant consumption), **AVG CONS** (distance-based average), **KWH** (remaining energy), **BATT TEMP**, **HV VOLT**, and **HV CURR**. The reference setup is a **50 kWh Peugeot e-2008** with **WiCAN Pro 6.0.0-beta.17**. Other e-CMP vehicles still need validation.
 
-## Build and upload
+Most installations need an **OBD2 extension cable** to give the WiCAN Pro enough clearance around the vehicle’s diagnostic port. [WiCAN Pro product page](https://www.meatpi.com/products/wican-pro/)
+
+## Gauge views
+
+<table>
+  <tr>
+    <td align="center" valign="top"><img src="installer/images/gauge-soc.png" width="220" alt="SOC gauge showing 38.2 percent"><br><strong>SOC</strong> shows the traction battery’s state of charge as a percentage.</td>
+    <td align="center" valign="top"><img src="docs/images/gauge-range.png" width="220" alt="Range gauge showing 93 km"><br><strong>RANGE</strong> estimates the distance left using remaining battery energy and recent average consumption.</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="docs/images/gauge-consumption.png" width="220" alt="Instant consumption gauge showing No data and a 2-second averaging window"><br><strong>CONS</strong> shows recent consumption in kWh/100 km using a rolling average of 2 seconds by default. A dash appears when the reading is unavailable, such as when parked.</td>
+    <td align="center" valign="top"><img src="docs/images/gauge-avg-consumption.png" width="220" alt="Average consumption gauge showing 16.4 kWh per 100 km"><br><strong>AVG CONS</strong> shows net consumption over the selected driving distance, which defaults to 50 km.</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="docs/images/gauge-energy.png" width="220" alt="Remaining battery energy gauge showing 15.2 kWh"><br><strong>KWH</strong> shows the energy remaining in the traction battery.</td>
+    <td align="center" valign="top"><img src="docs/images/gauge-battery-temp.png" width="220" alt="Battery temperature gauge showing 2 degrees Celsius"><br><strong>BATT TEMP</strong> shows traction battery pack temperature in °C.</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="docs/images/gauge-hv-voltage.png" width="220" alt="High-voltage battery gauge showing 390 volts"><br><strong>HV VOLT</strong> shows traction battery pack voltage in volts.</td>
+    <td align="center" valign="top"><img src="docs/images/gauge-hv-current.png" width="220" alt="High-voltage battery current gauge showing 16 amps"><br><strong>HV CURR</strong> shows signed pack current in amps. Positive current means discharge, and negative current means energy is flowing into the pack.</td>
+  </tr>
+</table>
+
+## Install or update over USB
+
+The browser installer runs in desktop Chrome or Edge. Connect the display with a USB data cable, then choose **Install** for a new display or **Update** to keep an existing gauge's settings and drive history.
+
+Use the [online installer](https://ast321.github.io/e-CMP-BLE-gauge/) when it is available. You can also download the versioned **firmware ZIP** from [GitHub Releases](https://github.com/ast321/e-CMP-BLE-gauge/releases). Extract it, open a terminal in the extracted folder, and run:
+
+```powershell
+python -m http.server 8000 --bind 127.0.0.1
+```
+
+Open [the local installer](http://127.0.0.1:8000/) in Chrome or Edge while the server is running. The buttons require the HTTP address. The installer uses the firmware from the ZIP and downloads the USB flashing library when you select Install or Update.
+
+### Build a preview or publish a release
+
+The installer source and its SOC image are in `installer/`. The other screenshots are in `docs/images/`. A local build puts generated binaries, the firmware ZIP, and the assembled installer under the ignored `.build/` directory.
+
+To build and test locally, run these commands from the repository root with Arduino CLI and Python on your PATH:
+
+```powershell
+arduino-cli compile --profile release --build-path .build/arduino e-CMP-gauge
+python tools/package_firmware.py preview .build/arduino/e-CMP-gauge.ino.merged.bin .build/arduino/e-CMP-gauge.ino.bin
+python -m http.server 8000 --bind 127.0.0.1 --directory .build/release/preview/site
+```
+
+On GitHub, you can run **Actions → Firmware release → Run workflow** on the default branch to build a preview ZIP. Download it from the run's **Artifacts**.
+
+To publish a release, commit and push the source, then push a version tag from the commit you want to ship. For example, run the following from the checked-out release commit:
+
+```powershell
+git tag -a v0.1.0 -m "e-CMP Gauge v0.1.0"
+git push origin v0.1.0
+```
+
+The workflow builds with the pinned `release` profile in `sketch.yaml` and attaches `e-CMP-gauge-v0.1.0-firmware.zip` to the release. GitHub adds the tagged source archives automatically. Tags such as `v0.1.0-beta.1` create prereleases. Release downloads from a private repository are available to people with repository access. [GitHub Releases documentation](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
+
+To enable the public browser installer when the repository is public:
+
+1. Select **GitHub Actions** as the source in **Settings → Pages**.
+2. In **Settings → Environments → github-pages**, allow deployments from release tags matching `v*` if deployment restrictions are enabled.
+3. In **Settings → Secrets and variables → Actions → Variables**, add the repository variable `PUBLISH_INSTALLER` with value `true`.
+
+The workflow deploys the installer from the latest stable release ZIP. If that release already exists, rerun its workflow to deploy it. [GitHub Pages workflow configuration](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+
+## Build and upload with Arduino IDE
 
 1. In Arduino IDE, add the [Espressif board index](https://espressif.github.io/arduino-esp32/package_esp32_index.json) under **File → Preferences → Additional boards manager URLs**. Install **esp32 by Espressif Systems 3.3.12** in Boards Manager.
 2. In Library Manager install **LovyanGFX 1.2.32**, **NimBLE-Arduino 2.3.8**, and **ArduinoJson 7.4.3**. These are the target versions for the first hardware build.
@@ -39,7 +105,7 @@ From a browser on the same Wi-Fi network, open the timestamped snapshot to inspe
 
 ### Peugeot e-2008 reference setup
 
-The reference car uses the Peugeot e-208 AutoPID profile. [wican-autopid-proposed.json](wican-autopid-proposed.json) extends that car's six exported rows with the four custom rows below. It assigns `HV_V`, pack current, and speed to the 1 s `drive` group. When applying the example to the reference car, save a copy of its current Raw Config and compare it with the six-row export before pasting the example into **Automate → Parameters → Raw Config**. Apply the configuration and test the rows while the car is parked in **READY**. [WiCAN AutoPID setup](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/#the-parameters-page)
+The reference car uses the Peugeot e-208 AutoPID profile. [Peugeot-e-2008.json](Peugeot-e-2008.json) extends that car's six exported rows with the four custom rows below. It assigns `HV_V`, pack current, and speed to the 1 s `drive` group. When applying the example to the reference car, save a copy of its current Raw Config and compare it with the six-row export before pasting the example into **Automate → Parameters → Raw Config**. Apply the configuration and test the rows while the car is parked in **READY**. [WiCAN AutoPID setup](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/#the-parameters-page)
 
 In the WiCAN **AutoPID settings**, enable custom polling (`custom_enabled`) and set **Custom PID init** (`custom_init`) to `ATSP6;ATST96;`. This initializes the CAN protocol and timeout for the custom rows. The per-row `init` strings in Raw Config select each ECU. These are separate settings, so restore **Custom PID init** as well if you migrate the Raw Config to another WiCAN. [AutoPID settings on this WiCAN](http://WICAN_IP_ADDRESS/api/settings/autopid)
 

@@ -35,4 +35,4 @@ The display shows SOC, estimated range, battery temperature, recent consumption,
 - If Library Manager cannot find NimBLE-Arduino, download the [official 2.3.8 ZIP](https://github.com/h2zero/NimBLE-Arduino/archive/refs/tags/2.3.8.zip) and install it through **Sketch → Include Library → Add .ZIP Library…**.
 - The ESP32-C3 build and direct USB upload succeeded on the reference display.
 - Simulated gauges, page swipes, BLE pairing, and live AutoPID data have been checked. Drive history and range still need on-road verification.
-- The [reference AutoPID configuration](wican-autopid-proposed.json) retains the six exported PID rows and adds pack current, remaining energy, pack temperature, and speed. The reference WiCAN needed the shared Custom PID init `ATSP6;ATST96;` for its custom rows.
+- The [reference AutoPID configuration](Peugeot-e-2008.json) retains the six exported PID rows and adds pack current, remaining energy, pack temperature, and speed. The reference WiCAN needed the shared Custom PID init `ATSP6;ATST96;` for its custom rows.
