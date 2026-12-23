@@ -28,8 +28,28 @@ jobs:
       - uses: arduino/setup-arduino-cli@v2
         with:
           version: '1.4.1'
+      - name: Initialize Arduino tools and check ctags
+        shell: bash
+        run: |
+          # A fresh runner can finish CLI initialization with a missing builtin tool.
+          for attempt in 1 2 3; do
+            if arduino-cli core update-index && arduino-cli core list; then
+              for tool in "$HOME"/.arduino15/packages/builtin/tools/ctags/*/ctags; do
+                if [[ -x "$tool" ]] && "$tool" --version; then
+                  echo "CTAGS_DIR=${tool%/*}" >> "$GITHUB_ENV"
+                  exit 0
+                fi
+              done
+            fi
+            echo "::warning::Arduino ctags unavailable on attempt $attempt"
+            if (( attempt < 3 )); then sleep 5; fi
+          done
+          echo "::error::Arduino CLI could not initialize its builtin ctags tool."
+          exit 1
       - name: Compile ESP32-C3 firmware
-        run: arduino-cli compile --profile release --build-path .build/arduino e-CMP-gauge
+        run: |
+          arduino-cli compile --profile release --build-path .build/arduino \
+            --build-property "runtime.tools.ctags.path=$CTAGS_DIR" e-CMP-gauge
       - name: Package firmware and installer
         id: package
         run: |
