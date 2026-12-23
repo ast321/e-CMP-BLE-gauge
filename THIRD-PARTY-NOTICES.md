@@ -4,7 +4,7 @@ The gauge application uses the MIT License. The following components retain thei
 
 ## Firmware source and rebuilding
 
-The release ZIP contains a SOURCE.txt file with the matching application source and build instructions. The release page also links to the source. Download the source for your release, extract it and run the Arduino CLI and Python commands in the README. The profile downloads the listed dependencies. To change the Arduino core, edit the installed profile's core sources and repeat the compile command with `--clean`, then package and flash the rebuilt images. You may modify and relink the LGPL components and reverse engineer the combined firmware to debug those changes.
+The release ZIP contains a SOURCE.txt file with the matching application source and build instructions. The release page also links to the source. Download the source for your release, extract it and run the Arduino CLI and Python commands in the [build guide](docs/build.md). The profile downloads the listed dependencies. To change the Arduino core, edit the installed profile's core sources and repeat the compile command with `--clean`, then package and flash the rebuilt images. You may modify and relink the LGPL components and reverse engineer the combined firmware to debug those changes.
 
 ## Arduino and ESP32
 

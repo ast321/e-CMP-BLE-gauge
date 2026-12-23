@@ -60,7 +60,7 @@ def package_notices(site, version, library_root):
     source = (
         f"e-CMP Gauge {version}\n"
         f"Application source: {repo}/archive/{ref}.zip\n"
-        f"Build instructions: {repo}/tree/{ref}#build-a-preview-or-publish-a-release\n"
+        f"Build instructions: {repo}/blob/{ref}/docs/build.md#build-a-preview-or-publish-a-release\n"
         f"Dependency sources: {repo}/blob/{ref}/THIRD-PARTY-NOTICES.md\n"
         "See THIRD-PARTY-NOTICES.txt and licenses/ in the firmware ZIP.\n"
     )
