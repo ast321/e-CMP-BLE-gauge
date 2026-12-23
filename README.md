@@ -1,12 +1,15 @@
 # e-CMP Gauge
 
-Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen and **MeatPi WiCAN Pro** OBD2 adapter. [WiCAN Pro product page](https://www.meatpi.com/products/wican-pro/)
+Arduino firmware for the **ESP32-2424S012C-Y(B)** round touchscreen to act as additional gauge giving more information than car own display.
 
-This project relies on WiCAN Pro Autopid functionality so it will not work with generic OBD2 adapter. Gauge doesn't have direct access to car OBD2 bus, that's handled by WiCAN adapter. WiCAN can transfer values read by Autopid to Home Assistant, MQTT server etc. And in this case over BLE to the gauge.
+This project relies on **MeatPi WiCAN Pro OBD2 adapter** Autopid functionality so it will not work with generic OBD2 adapter. Gauge doesn't have direct access to car OBD2 bus, that's handled by WiCAN adapter. WiCAN transfers values read by Autopid to Home Assistant, MQTT server etc. And in this case over BLE to the gauge.
 
 Tested with **WiCAN Pro 6.0.0-beta.17** firmware and **2023 pre-facelift Peugeot e-2008**. The provided WiCAN json file should also work for e-208, Corsa-e and Mokka-e. Other models may need different configuration to WiCAN.
 
-Most installations need also an **OBD2 extension cable** to give the WiCAN Pro enough clearance around the vehicle’s diagnostic port. 
+List of parts needed:
+- **ESP32-2424S012C-Y(B)** round touchscreen display (eBay, Aliexpress...)
+- **MeatPi WiCAN Pro** OBD2 adapter [WiCAN Pro product page](https://www.meatpi.com/products/wican-pro/)
+- **OBD2 extension cable** to allow WiCAN to be permanently intalled and car plastic covers put back in place
 
 ## Gauge views
 
