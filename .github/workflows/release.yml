@@ -38,6 +38,7 @@ jobs:
             version="$GITHUB_REF_NAME"
           fi
           python3 tools/package_firmware.py "$version" \
+            --library-root "$HOME/.arduino15" \
             .build/arduino/e-CMP-gauge.ino.merged.bin .build/arduino/e-CMP-gauge.ino.bin
           printf 'version=%s\narchive=e-CMP-gauge-%s-firmware.zip\n' "$version" "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -69,9 +70,11 @@ jobs:
             flags=()
             if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
             instructions="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$VERSION#install-or-update-over-usb"
+            source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/refs/tags/$VERSION.zip"
+            notices="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$VERSION/THIRD-PARTY-NOTICES.md"
             gh release create "$VERSION" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --title "e-CMP Gauge $VERSION" --generate-notes "${flags[@]}" \
-              --notes "For ESP32-2424S012C-Y(B). Download the firmware ZIP and follow the [USB installer instructions]($instructions). Use Install for a new display or Update to retain gauge settings and drive history."
+              --notes "For ESP32-2424S012C-Y(B). Download the firmware ZIP and follow the [USB installer instructions]($instructions). Use Install for a new display or Update to retain gauge settings and drive history. [Application source]($source) · [Dependency sources and licenses]($notices)"
           fi
       - name: Prepare the browser installer from the release ZIP
         if: vars.PUBLISH_INSTALLER == 'true' && github.event.repository.private == false && !contains(needs.build.outputs.version, '-')

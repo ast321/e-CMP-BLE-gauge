@@ -112,11 +112,18 @@ From a browser on the same Wi-Fi network, open the timestamped snapshot to inspe
 
 ### Peugeot e-2008 reference setup
 
-The reference car uses the Peugeot e-208 AutoPID profile. [Peugeot-e-2008.json](Peugeot-e-2008.json) extends that car's six exported rows with the four custom rows below. It assigns `HV_V`, pack current, and speed to the 1 s `drive` group. When applying the example to the reference car, save a copy of its current Raw Config and compare it with the six-row export before pasting the example into **Automate → Parameters → Raw Config**. Apply the configuration and test the rows while the car is parked in **READY**. [WiCAN AutoPID setup](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/#the-parameters-page)
+### Add the four custom PIDs
+
+[Peugeot-e-2008.json](Peugeot-e-2008.json) contains only the extra PID entries for the 50 kWh reference car. **Raw Config applies the entire configuration.** Keep the existing document open while adding the entries. [WiCAN AutoPID setup](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/#the-parameters-page)
+
+1. Save a backup of your current Raw Config. Select the **Peugeot e-208** profile in WiCAN if it is not already active. Confirm that it includes `SOC`, `SOH` and `HV_V`. [WiCAN e-208 profile](https://github.com/meatpiHQ/wican-fw/blob/main/vehicle_profiles/peugeot/e-208.json)
+2. In **Automate → Parameters**, keep the enabled `default` group (5000 ms on the reference car). Create or reuse an enabled group named `drive` with a 1000 ms period. Assign the existing `HV_V` row to `drive` and set its row period to 0 so it inherits the group period. Save these changes.
+3. Open **Raw Config** and find the top-level `"pids": [ ... ]` array. After its last PID object’s closing `}`, add a comma. Paste the four objects from the linked JSON before the array’s closing `]`. Omit only the file’s outermost `[` and `]`. Keep each inner `parameters` array intact. Skip any entries already configured and use commas only between objects.
+4. Keep the existing profile rows, groups, filters and Home Assistant destination. Apply the complete document. The original six-row profile plus all four additions gives ten PID rows.
 
 In the WiCAN **AutoPID settings**, enable custom polling (`custom_enabled`) and set **Custom PID init** (`custom_init`) to `ATSP6;ATST96;`. This initializes the CAN protocol and timeout for the custom rows. The per-row `init` strings in Raw Config select each ECU. These are separate settings, so restore **Custom PID init** as well if you migrate the Raw Config to another WiCAN. [AutoPID settings on this WiCAN](http://WICAN_IP_ADDRESS/api/settings/autopid)
 
-The e-208 profile already publishes `SOC` (%) and `HV_V` (V). Use the existing `VehicleSpeed` parameter in km/h if it works. Add the missing parameters individually in WiCAN **Automate → Parameters**, using the custom PID editor. Put speed, voltage, and current in a group that updates about once a second. Slower polling is sufficient for SOC, remaining energy, and temperature. Keep the existing Home Assistant destination and profile rows. [e-208 profile](https://github.com/meatpiHQ/wican-fw/blob/main/vehicle_profiles/peugeot/e-208.json) · [AutoPID configuration](https://docs.meatpi.com/wican-pro/vehicle-data/autopid/)
+If you already have a working `VehicleSpeed` reading in km/h, you can skip `SPEED_KMH` and put `VehicleSpeed` in the 1 s group. The table below also supports manual entry through the custom PID editor. Check the readings with the vehicle parked in **READY**.
 
 | Parameter name | Unit | Request | TX / RX | WiCAN expression to verify |
 |---|---|---|---|---|
@@ -131,7 +138,7 @@ Use WiCAN's **Test** action for each added row and compare the readings with the
 
 ### What to verify for another e-CMP vehicle
 
-- Keep the vehicle's own WiCAN profile. Verify its protocol, ECU addresses, PID requests, and decode expressions, then map its readings to the names and units the firmware expects. The reference JSON includes vehicle-specific requests and replaces the AutoPID tables when applied through Raw Config.
+- Keep the vehicle's own WiCAN profile. Verify its protocol, ECU addresses, PID requests, and decode expressions, then map its readings to the names and units the firmware expects. The custom PID list is vehicle-specific.
 - The firmware expects `SOC` (%), `HV_V` (V), `PACK_TEMP_C` (°C), `PACK_CURRENT_A` (A, discharge positive), `SPEED_KMH` or `VehicleSpeed` (km/h), and `REMAINING_KWH` (kWh) or `HV_KWH_R` with its unit set to Wh or kWh. The name mapping is fixed in the decoder. Select and configure the vehicle profile in WiCAN.
 - The decoder currently accepts 200–500 V and up to 60 kWh remaining. The voltage gauge uses a 300–450 V arc. Validate these limits and the temperature, range, and consumption scales against each supported pack variant.
 - **HV CURR** displays signed pack current on a −100 to +300 A arc. **KWH** uses a 0–50 kWh arc by default. If the vehicle's AutoPID profile publishes a valid `PACK_CAPACITY_KWH` value in kWh, that value sets the upper limit.
@@ -145,3 +152,9 @@ Range is remaining battery energy divided by recent net driving consumption. The
 First try the BLE scan while parked at home. WiCAN may temporarily pause Wi-Fi and Home Assistant updates while the BLE connection is active, depending on its radio arbitration settings. Pause Bluetooth on the display or power it off and check that Home Assistant updates resume. Verify live logging and reconnection on a drive, then repeat the ignition-cycle check with normal WiCAN sleep restored. [WiCAN radio arbitration](https://docs.meatpi.com/wican-pro/connectivity/wifi/#wifi-and-bluetooth-radio-arbitration)
 
 The host-side test in `tests/drive_history.cpp` uses standard C++17 and checks startup, range arithmetic, regen, distance and time windows, and damaged checkpoints. The reference setup has displayed live AutoPID data over BLE. Drive history, the consumption and range estimates, and compatibility with other e-CMP variants still need on-road validation.
+
+## License
+
+See [third-party notices and dependency sources](THIRD-PARTY-NOTICES.md) for the Arduino core, display, Bluetooth and installer components. Each firmware ZIP includes these notices, license texts and a `SOURCE.txt` file linking to the application source and build instructions.
+
+The original software, documentation and gauge photographs are © 2026 ast321 and distributed under the [MIT License](LICENSE). The embedded DejaVu Sans glyphs retain their [font license](e-CMP-gauge/FONT-LICENSE.txt). Third-party libraries and the WiCAN vehicle profile retain their respective licenses.

@@ -72,9 +72,7 @@ lgfx::PointerWrapper textData(GaugeFontData::textVlw, sizeof(GaugeFontData::text
 lgfx::VLWfont smoothLabel;
 lgfx::VLWfont smoothValue;
 lgfx::VLWfont smoothText;
-const lgfx::IFont* labelFont = &lgfx::fonts::FreeSansBold12pt7b;
-const lgfx::IFont* valueFont = &lgfx::fonts::FreeSansBold24pt7b;
-const lgfx::IFont* textFont = &lgfx::fonts::Font2;
+bool fontsReady = false;
 
 struct Gauge {
     const char* label;
@@ -226,12 +224,12 @@ void textAt(const char* label, int x, int y, const lgfx::IFont* font, uint16_t c
 }
 
 void small(const char* label, int x, int y, uint16_t color = muted) {
-    textAt(label, x, y, textFont, color, background, 166);
+    textAt(label, x, y, &smoothText, color, background, 166);
 }
 
 void button(const char* label, int x, int y, int width, int height, uint16_t color = white) {
     canvas->fillSmoothRoundRect(x - width / 2, y - height / 2, width, height, 8, card);
-    textAt(label, x, y, textFont, color, card, width - 12);
+    textAt(label, x, y, &smoothText, color, card, width - 12);
 }
 
 void backButton(int y, int width, int height) {
@@ -557,14 +555,14 @@ void drawBandText(const GaugeBand& band, const GaugeFrame& frame, int x, int y) 
     const Gauge& gauge = gauges[frame.page];
     switch (band.kind) {
         case GaugeBandKind::Heading:
-            textAt(gauge.label, x, y, labelFont, gauge.accent, face, band.width);
+            textAt(gauge.label, x, y, &smoothLabel, gauge.accent, face, band.width);
             break;
         case GaugeBandKind::Value:
-            if (frame.value[0]) textAt(frame.value, x, y, valueFont, white, face, band.width);
+            if (frame.value[0]) textAt(frame.value, x, y, &smoothValue, white, face, band.width);
             else canvas->fillSmoothRoundRect(x - 18, y - 2, 36, 5, 2, muted);
             break;
         case GaugeBandKind::Unit:
-            textAt(gauge.unit, x, y, textFont, white, face, band.width);
+            textAt(gauge.unit, x, y, &smoothText, white, face, band.width);
             break;
         case GaugeBandKind::Detail: {
             int textX = x;
@@ -572,7 +570,7 @@ void drawBandText(const GaugeBand& band, const GaugeFrame& frame, int x, int y) 
             if (frame.connected) {
                 constexpr int slot = 15;
                 width -= slot;
-                canvas->setFont(textFont);
+                canvas->setFont(&smoothText);
                 const int textWidth = std::min<int>(width, canvas->textWidth(frame.detail));
                 const int icon = x - (textWidth + slot) / 2 + 5;
                 canvas->drawLine(icon, y - 6, icon, y + 6, teal);
@@ -582,11 +580,11 @@ void drawBandText(const GaugeBand& band, const GaugeFrame& frame, int x, int y) 
                 canvas->drawLine(icon + 4, y + 2, icon - 4, y - 4, teal);
                 textX += slot / 2;
             }
-            textAt(frame.detail, textX, y, textFont, frame.detailColor, face, width);
+            textAt(frame.detail, textX, y, &smoothText, frame.detailColor, face, width);
             break;
         }
         case GaugeBandKind::Progress:
-            if (frame.progress[0]) textAt(frame.progress, x, y, textFont, muted, face, band.width - 2);
+            if (frame.progress[0]) textAt(frame.progress, x, y, &smoothText, muted, face, band.width - 2);
             break;
     }
 }
@@ -707,7 +705,7 @@ void drawGaugePageRow(unsigned index, int x, int y, bool dragging = false) {
     const int handle = x - gaugeHandleOffset;
     canvas->fillRoundRect(handle - 9, y - 5, 19, 3, 1, dragging ? teal : muted);
     canvas->fillRoundRect(handle - 9, y + 3, 19, 3, 1, dragging ? teal : muted);
-    textAt(gauges[index].label, x, y, textFont, white, surface, 100);
+    textAt(gauges[index].label, x, y, &smoothText, white, surface, 100);
 
     const int checkX = x + gaugeCheckOffset;
     canvas->drawRoundRect(checkX - 9, y - 9, 19, 19, 3, visible ? teal : muted);
@@ -830,7 +828,7 @@ void drawMenu() {
             small("RANGE WINDOW", cx, 37, teal);
             char label[22];
             snprintf(label, sizeof(label), "%u km", windowKm);
-            textAt(label, cx, 88, labelFont, white);
+            textAt(label, cx, 88, &smoothLabel, white);
             button("- 5 km", 68, 139, 81, 37);
             button("+ 5 km", 172, 139, 81, 37);
             backButton(192, 92, 29);
@@ -840,7 +838,7 @@ void drawMenu() {
             small("CONS WINDOW", cx, 37, teal);
             char label[4];
             snprintf(label, sizeof(label), "%d", consumptionSeconds);
-            textAt(label, cx, 81, valueFont, white);
+            textAt(label, cx, 81, &smoothValue, white);
             small("seconds", cx, 111);
             button("-5", 52, 150, 41, 34);
             button("-1", 97, 150, 41, 34);
@@ -1227,9 +1225,14 @@ void beginGauge() {
     display.setBrightness(defaultBrightness);
     sprite.setColorDepth(16);
     sprite.createSprite(menuWidth, valueHeight);
-    if (smoothLabel.loadFont(&labelData)) labelFont = &smoothLabel;
-    if (smoothValue.loadFont(&valueData)) valueFont = &smoothValue;
-    if (smoothText.loadFont(&textData)) textFont = &smoothText;
+    fontsReady = smoothLabel.loadFont(&labelData) &&
+                 smoothValue.loadFont(&valueData) &&
+                 smoothText.loadFont(&textData);
+    if (!fontsReady) {
+        Serial.println("Failed to load embedded DejaVu fonts");
+        display.fillScreen(0);
+        return;
+    }
     touch.begin();
 
     // Keep the original NVS namespace so existing settings and drive history carry over.
@@ -1264,14 +1267,13 @@ void beginGauge() {
     if (!bleReady) linkView.state = LinkState::Unavailable;
     redraw();
     Serial.println("e-CMP Gauge ready");
-    Serial.printf("Smooth fonts loaded: %u/3\n", unsigned(labelFont == &smoothLabel) +
-                  unsigned(valueFont == &smoothValue) + unsigned(textFont == &smoothText));
     Serial.printf("Gauge value buffer: %u-bit, free heap: %u bytes\n",
                   unsigned(sprite.getBuffer() ? sprite.getColorDepth() & 31 : 0),
                   unsigned(ESP.getFreeHeap()));
 }
 
 void tickGauge() {
+    if (!fontsReady) return;
     if (bleReady) {
         const LinkView latest = wican.view();
         if (latest.revision != linkView.revision) {
